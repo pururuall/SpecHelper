@@ -4,6 +4,8 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Office.Core;
 using SpecHelper.Models;
@@ -21,10 +23,8 @@ namespace SpecHelper.UI
         public CustomTaskPane TaskPane { get; set; }
 
         private PluginConfig _config;
-        private DatabaseWatcher _watcher;
-
-        private readonly Dictionary<CatalogType, CatalogNode> _catalogRoots = new Dictionary<CatalogType, CatalogNode>();
-        private readonly Dictionary<CatalogType, List<CatalogItem>> _catalogItems = new Dictionary<CatalogType, List<CatalogItem>>();
+        private CatalogStore _store;
+        private bool _ownsStore;
 
         // Элементы управления
         private Panel pnlHeader;
@@ -57,6 +57,7 @@ namespace SpecHelper.UI
         private TextBox txtSearchTemplates;
         private Button btnClearSearchTemplates;
         private Button btnRefreshTemplates;
+        private Button btnUndoTemplate;
         private Button btnOpenTemplateFile;
         private Button btnSettingsTemplates;
         private ListBox lstTemplates;
@@ -99,17 +100,98 @@ namespace SpecHelper.UI
         private Button btnInsert;
 
         private bool _isUpdatingUi = false;
+        private CancellationTokenSource _disposeCts = new CancellationTokenSource();
+        private int _templatesLoadSeq;
+        private int _tpLoadSeq;
+        private bool _pendingCatalogViewRefresh;
+
+        private CancellationToken GetDisposeToken()
+        {
+            var cts = _disposeCts;
+            if (cts == null)
+            {
+                return new CancellationToken(canceled: true);
+            }
+
+            try
+            {
+                return cts.Token;
+            }
+            catch (ObjectDisposedException)
+            {
+                return new CancellationToken(canceled: true);
+            }
+        }
+
+        private void RunOnUi(Action action, bool markPendingIfNoHandle = false)
+        {
+            if (action == null || this.IsDisposed)
+            {
+                return;
+            }
+
+            if (!this.IsHandleCreated)
+            {
+                if (markPendingIfNoHandle)
+                {
+                    _pendingCatalogViewRefresh = true;
+                }
+                return;
+            }
+
+            if (this.InvokeRequired)
+            {
+                try
+                {
+                    this.BeginInvoke(new Action(() =>
+                    {
+                        if (!this.IsDisposed)
+                        {
+                            action();
+                        }
+                    }));
+                }
+                catch { }
+                return;
+            }
+
+            action();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (_pendingCatalogViewRefresh && _store != null && _store.IsLoaded)
+            {
+                _pendingCatalogViewRefresh = false;
+                ApplyCatalogsReloadedUi();
+            }
+        }
 
         public SpecPaneControl()
         {
             InitializeComponent();
         }
 
-        public void Initialize(Excel.Application excelApp, CustomTaskPane taskPane = null)
+        public void Initialize(Excel.Application excelApp, CustomTaskPane taskPane = null, CatalogStore store = null)
         {
             ExcelApp = excelApp;
             TaskPane = taskPane;
-            _config = ConfigManager.Load();
+
+            DetachStore();
+            if (store != null)
+            {
+                _store = store;
+                _ownsStore = false;
+            }
+            else
+            {
+                _store = new CatalogStore();
+                _ownsStore = true;
+            }
+
+            _store.EnsureInitialized();
+            _config = _store.Config;
 
             try
             {
@@ -129,11 +211,39 @@ namespace SpecHelper.UI
             }
             UpdateDockButtonText();
 
-            _watcher = new DatabaseWatcher(_config.SyncDebounceMs);
-            _watcher.FileChanged += Watcher_FileChanged;
-            _watcher.UpdatePaths(_config);
+            _store.DatabaseFileChanged += Store_DatabaseFileChanged;
+            _store.ConfigUpdated += Store_ConfigUpdated;
+            _store.CatalogsReloaded += Store_CatalogsReloaded;
 
-            ReloadAllCatalogs();
+            if (_store.IsLoaded)
+            {
+                RefreshCurrentView();
+            }
+            else
+            {
+                SetStatus(lblStatus, "Загрузка баз данных...", isError: false);
+                _ = _store.EnsureLoadedAsync(GetDisposeToken());
+            }
+        }
+
+        private void DetachStore()
+        {
+            if (_store == null)
+            {
+                return;
+            }
+
+            _store.DatabaseFileChanged -= Store_DatabaseFileChanged;
+            _store.ConfigUpdated -= Store_ConfigUpdated;
+            _store.CatalogsReloaded -= Store_CatalogsReloaded;
+
+            if (_ownsStore)
+            {
+                _store.Dispose();
+            }
+
+            _store = null;
+            _ownsStore = false;
         }
 
         private void InitializeComponent()
@@ -456,13 +566,17 @@ namespace SpecHelper.UI
             btnRefreshTemplates = CreateStyledButton("🔄 Обновить", 110, 27);
             btnRefreshTemplates.Click += (s, e) => RefreshTemplatesSafely();
 
+            btnUndoTemplate = CreateStyledButton("↩ Отменить вставку", 150, 27);
+            btnUndoTemplate.Enabled = false;
+            btnUndoTemplate.Click += (s, e) => UndoLastTemplateInsert();
+
             btnOpenTemplateFile = CreateStyledButton("📁 Открыть файл шаблонов", 195, 27);
             btnOpenTemplateFile.Click += (s, e) => OpenTemplateFile();
 
             btnSettingsTemplates = CreateStyledButton("Настройки", 90, 27);
             btnSettingsTemplates.Click += BtnSettings_Click;
 
-            flowTemplatesActions.Controls.AddRange(new Control[] { btnRefreshTemplates, btnOpenTemplateFile, btnSettingsTemplates });
+            flowTemplatesActions.Controls.AddRange(new Control[] { btnRefreshTemplates, btnUndoTemplate, btnOpenTemplateFile, btnSettingsTemplates });
 
             pnlTemplatesHeader.Controls.Add(flowTemplatesActions);
             pnlTemplatesHeader.Controls.Add(flowTemplatesSearch);
@@ -994,11 +1108,17 @@ namespace SpecHelper.UI
             }
         }
 
+        private bool IsCatalogTabActive =>
+            tabCatalogs.SelectedTab == null ||
+            tabCatalogs.SelectedTab == tabMaterials ||
+            tabCatalogs.SelectedTab == tabHardware ||
+            tabCatalogs.SelectedTab == tabComponents;
+
         private CatalogType CurrentCatalogType
         {
             get
             {
-                if (tabCatalogs.SelectedTab == tabMaterials) return CatalogType.Materials;
+                if (tabCatalogs.SelectedTab == null || tabCatalogs.SelectedTab == tabMaterials) return CatalogType.Materials;
                 if (tabCatalogs.SelectedTab == tabHardware) return CatalogType.Hardware;
                 return CatalogType.Components;
             }
@@ -1008,33 +1128,88 @@ namespace SpecHelper.UI
         {
             try
             {
-                lblStatus.Text = "Чтение баз данных...";
-                Application.DoEvents();
+                if (_store == null)
+                {
+                    return;
+                }
 
-                LoadSingleCatalog(CatalogType.Materials, _config.MaterialsPath);
-                LoadSingleCatalog(CatalogType.Hardware, _config.HardwarePath);
-                LoadSingleCatalog(CatalogType.Components, _config.ComponentsPath);
-
-                RefreshCurrentView();
-                lblStatus.Text = $"Базы обновлены в {DateTime.Now:HH:mm:ss}";
+                SetStatus(lblStatus, "Чтение баз данных...", isError: false);
+                _ = _store.ReloadAllAsync(GetDisposeToken());
             }
             catch (Exception ex)
             {
-                lblStatus.Text = $"Ошибка загрузки: {ex.Message}";
+                SetStatus(lblStatus, $"Ошибка загрузки: {ex.Message}", isError: true);
             }
         }
 
-        private void LoadSingleCatalog(CatalogType type, string path)
+        private static void SetStatus(Label label, string message, bool isError = false)
         {
-            try
+            if (label == null)
             {
-                var result = ExcelCatalogReader.LoadCatalog(path, type);
-                _catalogRoots[type] = result.RootNode;
-                _catalogItems[type] = result.AllItems;
+                return;
             }
-            catch (Exception ex)
+
+            label.Text = message;
+            label.ForeColor = isError ? Color.FromArgb(180, 30, 30) : Color.FromArgb(20, 20, 20);
+        }
+
+        private void Store_CatalogsReloaded()
+        {
+            RunOnUi(ApplyCatalogsReloadedUi, markPendingIfNoHandle: true);
+        }
+
+        private void ApplyCatalogsReloadedUi()
+        {
+            if (IsCatalogTabActive)
             {
-                System.Diagnostics.Debug.WriteLine($"[SpecPaneControl] Ошибка загрузки {type}: {ex.Message}");
+                RefreshCurrentView();
+
+                string currentErr = _store?.GetLoadError(CurrentCatalogType);
+                var allErrors = _store?.GetAllLoadErrors();
+                if (currentErr != null)
+                {
+                    SetStatus(lblStatus, currentErr, isError: true);
+                }
+                else if (allErrors != null && allErrors.Count > 0)
+                {
+                    SetStatus(lblStatus, $"Обновлено с ошибками ({allErrors.Count}): {allErrors.Values.First()}", isError: true);
+                }
+                else
+                {
+                    SetStatus(lblStatus, $"Базы обновлены в {DateTime.Now:HH:mm:ss}", isError: false);
+                }
+            }
+            else if (tabCatalogs.SelectedTab == tabTemplates)
+            {
+                RefreshTemplatesSafely();
+            }
+            else if (tabCatalogs.SelectedTab == tabTechProcesses)
+            {
+                ReloadTechProcesses();
+            }
+        }
+
+        private void Store_ConfigUpdated(PluginConfig updatedConfig)
+        {
+            if (this.IsDisposed || !this.IsHandleCreated)
+            {
+                return;
+            }
+
+            if (this.InvokeRequired)
+            {
+                try { this.BeginInvoke(new Action(() => Store_ConfigUpdated(updatedConfig))); } catch { }
+                return;
+            }
+
+            _config = updatedConfig ?? ConfigManager.Load();
+            if (tabCatalogs.SelectedTab == tabTemplates)
+            {
+                ReloadTemplates();
+            }
+            else if (tabCatalogs.SelectedTab == tabTechProcesses)
+            {
+                ReloadTechProcesses();
             }
         }
 
@@ -1046,20 +1221,24 @@ namespace SpecHelper.UI
                 var type = CurrentCatalogType;
                 treeView.Nodes.Clear();
 
-                if (_catalogRoots.TryGetValue(type, out var root) && root != null)
+                if (_store != null)
                 {
-                    var rootNode = CreateTreeNode(root);
-                    treeView.Nodes.Add(rootNode);
-                    rootNode.Expand();
-                    treeView.SelectedNode = rootNode;
+                    var catalog = _store.GetCatalog(type);
+                    if (catalog.Root != null)
+                    {
+                        var rootNode = CreateTreeNode(catalog.Root);
+                        treeView.Nodes.Add(rootNode);
+                        rootNode.Expand();
+                        treeView.SelectedNode = rootNode;
+                    }
                 }
-
-                ApplyFilter();
             }
             finally
             {
                 _isUpdatingUi = false;
             }
+
+            ApplyFilter();
         }
 
         private TreeNode CreateTreeNode(CatalogNode catalogNode)
@@ -1081,10 +1260,19 @@ namespace SpecHelper.UI
             if (_isUpdatingUi) return;
 
             var type = CurrentCatalogType;
-            if (!_catalogItems.TryGetValue(type, out var allItems) || allItems == null)
+            var allItems = _store != null ? _store.GetCatalog(type).Items : null;
+            string loadError = _store?.GetLoadError(type);
+            if (allItems == null)
             {
                 gridItems.DataSource = null;
-                lblStatus.Text = "База пуста или файл не выбран в настройках.";
+                if (loadError != null)
+                {
+                    SetStatus(lblStatus, loadError, isError: true);
+                }
+                else
+                {
+                    SetStatus(lblStatus, "База пуста или файл не выбран в настройках.", isError: false);
+                }
                 return;
             }
 
@@ -1111,7 +1299,14 @@ namespace SpecHelper.UI
 
             var resultList = candidateItems.ToList();
             gridItems.DataSource = resultList;
-            lblStatus.Text = $"Найдено: {resultList.Count} из {allItems.Count}";
+            if (loadError != null)
+            {
+                SetStatus(lblStatus, $"{loadError} (показан кэш: {resultList.Count})", isError: true);
+            }
+            else
+            {
+                SetStatus(lblStatus, $"Найдено: {resultList.Count} из {allItems.Count}", isError: false);
+            }
         }
 
         private void TreeView_AfterSelect(object sender, TreeViewEventArgs e)
@@ -1147,6 +1342,10 @@ namespace SpecHelper.UI
                 pnlTechProcessesView.Visible = false;
                 pnlTemplatesView.Visible = true;
                 pnlTemplatesView.BringToFront();
+                if (btnUndoTemplate != null)
+                {
+                    btnUndoTemplate.Enabled = TemplateService.CanUndoLastInsert;
+                }
                 ReloadTemplates();
             }
             else if (tabCatalogs.SelectedTab == tabTechProcesses)
@@ -1199,47 +1398,72 @@ namespace SpecHelper.UI
 
         private void ReloadTechProcesses()
         {
-            try
+            string path = GetTechProcessesFilePath();
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             {
-                string path = GetTechProcessesFilePath();
-                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-                {
-                    _tpData = new TechProcessCatalogData();
-                    tabOperationSheets.TabPages.Clear();
-                    gridOperations.DataSource = null;
-                    gridTechProcesses.DataSource = null;
-                    lblTpStatus.Text = "Укажите файл Техпроцессы.xls в Настройках";
-                    return;
-                }
-
-                string prevTabName = tabOperationSheets.SelectedTab?.Text;
-                _tpData = ExcelCatalogReader.LoadTechProcesses(path);
-
+                Interlocked.Increment(ref _tpLoadSeq);
+                _tpData = new TechProcessCatalogData();
                 tabOperationSheets.TabPages.Clear();
-                foreach (var sheetPair in _tpData.OperationSheets)
-                {
-                    tabOperationSheets.TabPages.Add(new TabPage(sheetPair.Key));
-                }
-
-                if (!string.IsNullOrEmpty(prevTabName))
-                {
-                    foreach (TabPage tp in tabOperationSheets.TabPages)
-                    {
-                        if (string.Equals(tp.Text, prevTabName, StringComparison.OrdinalIgnoreCase))
-                        {
-                            tabOperationSheets.SelectedTab = tp;
-                            break;
-                        }
-                    }
-                }
-
-                PopulateOperationsGrid();
-                ApplyTechProcessFilter();
+                gridOperations.DataSource = null;
+                gridTechProcesses.DataSource = null;
+                SetStatus(lblTpStatus, "Укажите файл Техпроцессы.xls в Настройках", isError: false);
+                return;
             }
-            catch (Exception ex)
+
+            int seq = Interlocked.Increment(ref _tpLoadSeq);
+            string prevTabName = tabOperationSheets.SelectedTab?.Text;
+            CancellationToken ct = GetDisposeToken();
+            SetStatus(lblTpStatus, "Чтение базы техпроцессов...", isError: false);
+
+            Task.Run(() =>
             {
-                lblTpStatus.Text = $"Ошибка загрузки ТП: {ex.Message}";
-            }
+                try
+                {
+                    var data = ExcelCatalogReader.LoadTechProcesses(path, ct);
+                    RunOnUi(() =>
+                    {
+                        if (seq != _tpLoadSeq || this.IsDisposed)
+                        {
+                            return;
+                        }
+
+                        _tpData = data;
+                        tabOperationSheets.TabPages.Clear();
+                        foreach (var sheetPair in _tpData.OperationSheets)
+                        {
+                            tabOperationSheets.TabPages.Add(new TabPage(sheetPair.Key));
+                        }
+
+                        if (!string.IsNullOrEmpty(prevTabName))
+                        {
+                            foreach (TabPage tp in tabOperationSheets.TabPages)
+                            {
+                                if (string.Equals(tp.Text, prevTabName, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    tabOperationSheets.SelectedTab = tp;
+                                    break;
+                                }
+                            }
+                        }
+
+                        PopulateOperationsGrid();
+                        ApplyTechProcessFilter();
+                    });
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception ex)
+                {
+                    RunOnUi(() =>
+                    {
+                        if (seq == _tpLoadSeq && !this.IsDisposed)
+                        {
+                            SetStatus(lblTpStatus, $"Ошибка загрузки ТП: {ex.Message}", isError: true);
+                        }
+                    });
+                }
+            }, ct);
         }
 
         private void PopulateOperationsGrid()
@@ -1425,59 +1649,94 @@ namespace SpecHelper.UI
 
         private void ReloadTemplates()
         {
-            try
-            {
-                lblTemplateStatus.Text = "Чтение файла шаблонов...";
-                Application.DoEvents();
-
-                string path = TemplateService.GetTemplatesFilePath(_config);
-                _allTemplates = TemplateService.LoadTemplates(path);
-                ApplyTemplateFilter();
-
-                TemplateService.EnsureBackgroundWorkbookOpened(ExcelApp, path);
-
-                if (_allTemplates.Count > 0)
-                {
-                    lblTemplateStatus.Text = $"Загружено шаблонов: {_allTemplates.Count}";
-                }
-                else
-                {
-                    lblTemplateStatus.Text = $"Шаблоны не найдены в файле {Path.GetFileName(path)}";
-                }
-            }
-            catch (Exception ex)
-            {
-                lblTemplateStatus.Text = $"Ошибка загрузки шаблонов: {ex.Message}";
-            }
+            StartTemplatesLoad(closeBackgroundFirst: false, isManualRefresh: false);
         }
 
         private void RefreshTemplatesSafely()
         {
+            StartTemplatesLoad(closeBackgroundFirst: true, isManualRefresh: true);
+        }
+
+        private void StartTemplatesLoad(bool closeBackgroundFirst, bool isManualRefresh)
+        {
             try
             {
-                lblTemplateStatus.Text = "Перезагрузка книги шаблонов...";
-                Application.DoEvents();
+                int seq = Interlocked.Increment(ref _templatesLoadSeq);
+                SetStatus(
+                    lblTemplateStatus,
+                    isManualRefresh ? "Перезагрузка книги шаблонов..." : "Чтение файла шаблонов...",
+                    isError: false);
 
-                TemplateService.CloseBackgroundWorkbook();
+                if (closeBackgroundFirst)
+                {
+                    TemplateService.CloseBackgroundWorkbook();
+                }
 
                 string path = TemplateService.GetTemplatesFilePath(_config);
-                _allTemplates = TemplateService.LoadTemplates(path);
-                ApplyTemplateFilter();
+                CancellationToken ct = GetDisposeToken();
 
-                TemplateService.EnsureBackgroundWorkbookOpened(ExcelApp, path);
+                Task.Run(() =>
+                {
+                    try
+                    {
+                        var loadResult = TemplateService.LoadTemplatesWithStatus(path, ct);
+                        RunOnUi(() =>
+                        {
+                            if (seq != _templatesLoadSeq || this.IsDisposed)
+                            {
+                                return;
+                            }
 
-                if (_allTemplates.Count > 0)
-                {
-                    lblTemplateStatus.Text = $"Шаблоны обновлены в {DateTime.Now:HH:mm:ss} (загружено: {_allTemplates.Count})";
-                }
-                else
-                {
-                    lblTemplateStatus.Text = $"Шаблоны не найдены в файле {Path.GetFileName(path)}";
-                }
+                            if (!loadResult.Success)
+                            {
+                                _allTemplates = new List<TemplateItem>();
+                                ApplyTemplateFilter();
+                                SetStatus(lblTemplateStatus, loadResult.ErrorMessage, isError: true);
+                                return;
+                            }
+
+                            _allTemplates = loadResult.Templates;
+                            ApplyTemplateFilter();
+
+                            TemplateService.EnsureBackgroundWorkbookOpened(ExcelApp, path);
+
+                            if (_allTemplates.Count > 0)
+                            {
+                                string status = isManualRefresh
+                                    ? $"Шаблоны обновлены в {DateTime.Now:HH:mm:ss} (загружено: {_allTemplates.Count})"
+                                    : $"Загружено шаблонов: {_allTemplates.Count}";
+                                if (loadResult.SkippedEmptyTemplates > 0)
+                                {
+                                    status += $" (пропущено пустых: {loadResult.SkippedEmptyTemplates})";
+                                }
+                                SetStatus(lblTemplateStatus, status, isError: false);
+                            }
+                            else
+                            {
+                                SetStatus(lblTemplateStatus, $"Шаблоны не найдены в файле {Path.GetFileName(path)}", isError: false);
+                            }
+                        });
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                    catch (Exception ex)
+                    {
+                        RunOnUi(() =>
+                        {
+                            if (seq == _templatesLoadSeq && !this.IsDisposed)
+                            {
+                                string prefix = isManualRefresh ? "Ошибка обновления" : "Ошибка загрузки шаблонов";
+                                SetStatus(lblTemplateStatus, $"{prefix}: {ex.Message}", isError: true);
+                            }
+                        });
+                    }
+                }, ct);
             }
             catch (Exception ex)
             {
-                lblTemplateStatus.Text = $"Ошибка обновления: {ex.Message}";
+                string prefix = isManualRefresh ? "Ошибка обновления" : "Ошибка загрузки шаблонов";
+                SetStatus(lblTemplateStatus, $"{prefix}: {ex.Message}", isError: true);
             }
         }
 
@@ -1510,6 +1769,10 @@ namespace SpecHelper.UI
                 string path = TemplateService.GetTemplatesFilePath(_config);
                 var result = TemplateService.InsertTemplate(ExcelApp, path, selected);
                 lblTemplateStatus.Text = result.Message;
+                if (btnUndoTemplate != null)
+                {
+                    btnUndoTemplate.Enabled = TemplateService.CanUndoLastInsert;
+                }
                 if (!result.Success)
                 {
                     System.Media.SystemSounds.Beep.Play();
@@ -1518,6 +1781,20 @@ namespace SpecHelper.UI
             else
             {
                 lblTemplateStatus.Text = "Выберите шаблон из списка для вставки.";
+                System.Media.SystemSounds.Beep.Play();
+            }
+        }
+
+        private void UndoLastTemplateInsert()
+        {
+            var result = TemplateService.UndoLastTemplateInsert(ExcelApp);
+            lblTemplateStatus.Text = result.Message;
+            if (btnUndoTemplate != null)
+            {
+                btnUndoTemplate.Enabled = TemplateService.CanUndoLastInsert;
+            }
+            if (!result.Success)
+            {
                 System.Media.SystemSounds.Beep.Play();
             }
         }
@@ -1552,35 +1829,60 @@ namespace SpecHelper.UI
                 if (form.ShowDialog(this) == DialogResult.OK)
                 {
                     _config = form.CurrentConfig;
-                    _watcher.UpdatePaths(_config);
-                    ReloadAllCatalogs();
-                    if (tabCatalogs.SelectedTab == tabTemplates)
+                    if (_store != null)
                     {
-                        ReloadTemplates();
+                        _ = _store.UpdateConfigAsync(_config, reloadAll: true, GetDisposeToken());
                     }
-                    else if (tabCatalogs.SelectedTab == tabTechProcesses)
+                    else
                     {
-                        ReloadTechProcesses();
+                        ReloadAllCatalogs();
                     }
                 }
             }
         }
 
-        private void Watcher_FileChanged(CatalogType type, string filePath)
+        private void Store_DatabaseFileChanged(DatabaseKind kind, string filePath)
         {
-            if (this.InvokeRequired)
+            if (this.IsDisposed || !this.IsHandleCreated)
             {
-                this.BeginInvoke(new Action(() => Watcher_FileChanged(type, filePath)));
                 return;
             }
 
-            LoadSingleCatalog(type, filePath);
-            if (CurrentCatalogType == type)
+            if (this.InvokeRequired)
             {
-                RefreshCurrentView();
+                try { this.BeginInvoke(new Action(() => Store_DatabaseFileChanged(kind, filePath))); } catch { }
+                return;
             }
 
-            lblStatus.Text = $"Автосинхронизация: {type} обновлена в {DateTime.Now:HH:mm:ss}";
+            if (DatabaseWatcher.TryToCatalogType(kind, out var catalogType))
+            {
+                if (IsCatalogTabActive && CurrentCatalogType == catalogType)
+                {
+                    RefreshCurrentView();
+                }
+
+                lblStatus.Text = $"Автосинхронизация: {catalogType} обновлена в {DateTime.Now:HH:mm:ss}";
+            }
+            else if (kind == DatabaseKind.Templates)
+            {
+                if (tabCatalogs.SelectedTab == tabTemplates)
+                {
+                    RefreshTemplatesSafely();
+                    lblTemplateStatus.Text = $"Автосинхронизация: шаблоны обновлены в {DateTime.Now:HH:mm:ss}";
+                }
+                else
+                {
+                    TemplateService.CloseBackgroundWorkbook();
+                }
+            }
+            else if (kind == DatabaseKind.TechProcesses)
+            {
+                if (tabCatalogs.SelectedTab == tabTechProcesses)
+                {
+                    ReloadTechProcesses();
+                    lblTpStatus.Text = $"Автосинхронизация: техпроцессы обновлены в {DateTime.Now:HH:mm:ss}";
+                }
+            }
         }
 
         private void InsertSelectedItem()
@@ -1613,8 +1915,17 @@ namespace SpecHelper.UI
         {
             if (disposing)
             {
-                TemplateService.CloseBackgroundWorkbook();
-                _watcher?.Dispose();
+                var cts = _disposeCts;
+                _disposeCts = null;
+                if (cts != null)
+                {
+                    try { cts.Cancel(); } catch { }
+                    try { cts.Dispose(); } catch { }
+                }
+
+                DetachStore();
+                TaskPane = null;
+                ExcelApp = null;
             }
             base.Dispose(disposing);
         }

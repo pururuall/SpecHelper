@@ -1,5 +1,6 @@
 {
   "version": "1.2.1.0",
   "url": "https://github.com/pururuall/SpecHelper/releases/download/v1.2.1/SpecHelper_Update.zip",
+  "sha256": "107531de7af75413896ef7d67ce1f381aba4889d63e8af0cf312d41e264e689f",
   "notes": "Устранено всплывающее диалоговое окно с вопросом о сохранении файла шаблонов при закрытии Excel."
 }

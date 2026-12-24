@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
 using Extensibility;
 using Microsoft.Office.Core;
@@ -58,13 +60,203 @@ namespace SpecHelper
             };
         }
 
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool IsWindow(IntPtr hWnd);
+
         private Excel.Application _excelApp;
         private readonly Dictionary<int, CustomTaskPane> _taskPanes = new Dictionary<int, CustomTaskPane>();
         private readonly Dictionary<int, SpecPaneControl> _paneControls = new Dictionary<int, SpecPaneControl>();
+        private CatalogStore _catalogStore;
         private Form _floatingForm;
         private SpecPaneControl _floatingPaneControl;
         private ICTPFactory _ctpFactory;
         private IRibbonUI _ribbon;
+        private WindowsFormsSynchronizationContext _uiContext;
+        private CancellationTokenSource _shutdownCts;
+        private bool _eventsSubscribed;
+
+        public int TrackedPaneCount => _taskPanes.Count;
+        public CatalogStore SharedCatalogStore => _catalogStore;
+
+        private static void ReleaseComObjectSafe(object comObj)
+        {
+            if (comObj != null && Marshal.IsComObject(comObj))
+            {
+                try { Marshal.ReleaseComObject(comObj); } catch { }
+            }
+        }
+
+        private void EnsureUiContext()
+        {
+            if (_shutdownCts == null)
+            {
+                _shutdownCts = new CancellationTokenSource();
+            }
+
+            if (_uiContext == null)
+            {
+                _uiContext = new WindowsFormsSynchronizationContext();
+            }
+        }
+
+        private void EnsureCatalogStore()
+        {
+            if (_catalogStore == null || _catalogStore.IsDisposed)
+            {
+                _catalogStore = new CatalogStore();
+                _catalogStore.EnsureInitialized();
+            }
+        }
+
+        private void SubscribeExcelEvents()
+        {
+            if (_eventsSubscribed || _excelApp == null)
+            {
+                return;
+            }
+
+            try
+            {
+                var events = (Excel.AppEvents_Event)_excelApp;
+                events.WindowActivate += OnExcelWindowActivate;
+                events.WorkbookBeforeClose += OnExcelWorkbookBeforeClose;
+                _eventsSubscribed = true;
+            }
+            catch (Exception ex)
+            {
+                Log($"Failed to subscribe Excel events: {ex.Message}");
+            }
+        }
+
+        private void UnsubscribeExcelEvents()
+        {
+            if (!_eventsSubscribed || _excelApp == null)
+            {
+                return;
+            }
+
+            try
+            {
+                var events = (Excel.AppEvents_Event)_excelApp;
+                events.WindowActivate -= OnExcelWindowActivate;
+                events.WorkbookBeforeClose -= OnExcelWorkbookBeforeClose;
+            }
+            catch { }
+            finally
+            {
+                _eventsSubscribed = false;
+            }
+        }
+
+        private void OnExcelWindowActivate(Excel.Workbook wb, Excel.Window wn)
+        {
+            CleanupClosedWindowPanes();
+        }
+
+        private void OnExcelWorkbookBeforeClose(Excel.Workbook wb, ref bool cancel)
+        {
+            CleanupClosedWindowPanes();
+
+            if (cancel || _excelApp == null)
+            {
+                return;
+            }
+
+            // Если закрывается последняя видимая книга пользователя — закрываем скрытую книгу шаблонов
+            if (TemplateService.IsBackgroundWorkbookOpen)
+            {
+                Excel.Workbooks workbooks = null;
+                try
+                {
+                    workbooks = _excelApp.Workbooks;
+                    int visibleUserWorkbooks = 0;
+                    int count = workbooks.Count;
+                    for (int i = 1; i <= count; i++)
+                    {
+                        Excel.Workbook book = null;
+                        try
+                        {
+                            book = workbooks[i];
+                            if (book != null && !TemplateService.IsBackgroundWorkbook(book))
+                            {
+                                visibleUserWorkbooks++;
+                            }
+                        }
+                        finally
+                        {
+                            ReleaseComObjectSafe(book);
+                        }
+                    }
+
+                    if (visibleUserWorkbooks <= 1)
+                    {
+                        Log("Last visible workbook is closing; closing background template workbook.");
+                        TemplateService.CloseBackgroundWorkbook();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log($"OnExcelWorkbookBeforeClose check failed: {ex.Message}");
+                }
+                finally
+                {
+                    ReleaseComObjectSafe(workbooks);
+                }
+            }
+        }
+
+        public int CleanupClosedWindowPanes()
+        {
+            int cleaned = 0;
+            var allKeys = _taskPanes.Keys.Union(_paneControls.Keys).ToList();
+
+            foreach (int hwnd in allKeys)
+            {
+                bool alive = false;
+                if (IsWindow(new IntPtr(hwnd)))
+                {
+                    if (_taskPanes.TryGetValue(hwnd, out var pane))
+                    {
+                        object paneWindow = null;
+                        try
+                        {
+                            paneWindow = pane?.Window;
+                            alive = paneWindow != null;
+                        }
+                        catch
+                        {
+                            alive = false;
+                        }
+                        finally
+                        {
+                            ReleaseComObjectSafe(paneWindow);
+                        }
+                    }
+                }
+
+                if (!alive)
+                {
+                    if (_paneControls.TryGetValue(hwnd, out var ctrl))
+                    {
+                        _paneControls.Remove(hwnd);
+                        try { ctrl?.Dispose(); } catch { }
+                    }
+
+                    if (_taskPanes.TryGetValue(hwnd, out var pane))
+                    {
+                        _taskPanes.Remove(hwnd);
+                        try { pane.Visible = false; } catch { }
+                        ReleaseComObjectSafe(pane);
+                    }
+
+                    cleaned++;
+                    Log($"Cleaned up closed window task pane for Hwnd={hwnd}");
+                }
+            }
+
+            return cleaned;
+        }
 
         #region IDTExtensibility2 Members
 
@@ -72,32 +264,45 @@ namespace SpecHelper
         {
             Log("OnConnection start");
             _excelApp = (Excel.Application)Application;
+            EnsureUiContext();
+            EnsureCatalogStore();
+            SubscribeExcelEvents();
             Log("OnConnection completed");
         }
 
         public void OnStartupComplete(ref Array custom)
         {
             Log("OnStartupComplete start");
-            UpdateService.CheckForUpdatesAsync(_excelApp);
+            EnsureUiContext();
+            EnsureCatalogStore();
+            SubscribeExcelEvents();
+            UpdateService.CheckForUpdatesAsync(_excelApp, _uiContext, _shutdownCts.Token);
             Log("OnStartupComplete end");
         }
 
         public void OnDisconnection(ext_DisconnectMode RemoveMode, ref Array custom)
         {
             Log("OnDisconnection");
-            try { TemplateService.CloseBackgroundWorkbook(); } catch { }
+            try { _shutdownCts?.Cancel(); } catch { }
+            try { _shutdownCts?.Dispose(); } catch { }
+            _shutdownCts = null;
 
-            foreach (var pane in _taskPanes.Values)
-            {
-                try { pane.Visible = false; } catch { }
-            }
-            _taskPanes.Clear();
+            UnsubscribeExcelEvents();
+
+            try { TemplateService.CloseBackgroundWorkbook(); } catch { }
 
             foreach (var ctrl in _paneControls.Values)
             {
                 try { ctrl?.Dispose(); } catch { }
             }
             _paneControls.Clear();
+
+            foreach (var pane in _taskPanes.Values)
+            {
+                try { pane.Visible = false; } catch { }
+                ReleaseComObjectSafe(pane);
+            }
+            _taskPanes.Clear();
 
             if (_floatingForm != null && !_floatingForm.IsDisposed)
             {
@@ -107,12 +312,25 @@ namespace SpecHelper
 
             _floatingPaneControl?.Dispose();
             _floatingPaneControl = null;
+
+            try { _catalogStore?.Dispose(); } catch { }
+            _catalogStore = null;
+
+            ReleaseComObjectSafe(_ctpFactory);
+            _ctpFactory = null;
+            ReleaseComObjectSafe(_ribbon);
+            _ribbon = null;
+
             _excelApp = null;
+
+            try { _uiContext?.Dispose(); } catch { }
+            _uiContext = null;
         }
 
         public void OnBeginShutdown(ref Array custom)
         {
             Log("OnBeginShutdown");
+            try { _shutdownCts?.Cancel(); } catch { }
             try { TemplateService.CloseBackgroundWorkbook(); } catch { }
         }
 
@@ -134,85 +352,104 @@ namespace SpecHelper
         {
             if (_excelApp == null) return;
 
-            dynamic activeWindow = _excelApp.ActiveWindow;
-            if (activeWindow == null)
-            {
-                Log("ActiveWindow is null. Switching to fallback floating window.");
-                CreateOrShowFloatingWindow();
-                return;
-            }
+            CleanupClosedWindowPanes();
+            EnsureCatalogStore();
 
-            int hwnd = (int)activeWindow.Hwnd;
-
-            if (_ctpFactory != null)
+            Excel.Window activeWindow = null;
+            try
             {
-                try
+                activeWindow = _excelApp.ActiveWindow;
+                if (activeWindow == null)
                 {
-                    Log($"Creating CustomTaskPane for active window Hwnd={hwnd}...");
-                    CustomTaskPane pane = _ctpFactory.CreateCTP(
-                        "SpecHelper.UI.SpecPaneControl",
-                        "Справочник спецификаций",
-                        activeWindow
-                    );
-                    Log("CreateCTP succeeded!");
-
-                    pane.DockPosition = MsoCTPDockPosition.msoCTPDockPositionRight;
-                    pane.DockPositionRestrict = MsoCTPDockPositionRestrict.msoCTPDockPositionRestrictNone;
-
-                    try
-                    {
-                        pane.Width = 560;
-                    }
-                    catch (Exception wEx)
-                    {
-                        Log($"Width set error: {wEx.Message}");
-                    }
-
-                    SpecPaneControl control = pane.ContentControl as SpecPaneControl;
-                    if (control != null)
-                    {
-                        Log("Initializing SpecPaneControl in CustomTaskPane...");
-                        control.Initialize(_excelApp, pane);
-                        Log("SpecPaneControl initialized successfully");
-                    }
-
-                    pane.DockPositionStateChange += (CustomTaskPane ctp) =>
-                    {
-                        try
-                        {
-                            if (ctp.DockPosition == MsoCTPDockPosition.msoCTPDockPositionRight ||
-                                ctp.DockPosition == MsoCTPDockPosition.msoCTPDockPositionLeft)
-                            {
-                                try { ctp.Width = 560; } catch { }
-                            }
-                            else if (ctp.DockPosition == MsoCTPDockPosition.msoCTPDockPositionBottom ||
-                                     ctp.DockPosition == MsoCTPDockPosition.msoCTPDockPositionTop)
-                            {
-                                try { ctp.Height = 360; } catch { }
-                            }
-
-                            control?.OnDockPositionChanged();
-                        }
-                        catch { }
-                    };
-
-                    _taskPanes[hwnd] = pane;
-                    _paneControls[hwnd] = control;
-
-                    pane.Visible = true;
-                    Log($"CustomTaskPane visible is now true for Hwnd={hwnd}");
+                    Log("ActiveWindow is null. Switching to fallback floating window.");
+                    CreateOrShowFloatingWindow();
                     return;
                 }
-                catch (Exception ex)
+
+                int hwnd = activeWindow.Hwnd;
+
+                if (_ctpFactory != null)
                 {
-                    Log($"CreateCTP failed or blocked by policy: {ex.Message}. Switching to fallback floating window.");
-                    _taskPanes.Remove(hwnd);
-                    _paneControls.Remove(hwnd);
+                    try
+                    {
+                        Log($"Creating CustomTaskPane for active window Hwnd={hwnd}...");
+                        CustomTaskPane pane = _ctpFactory.CreateCTP(
+                            "SpecHelper.UI.SpecPaneControl",
+                            "Справочник спецификаций",
+                            activeWindow
+                        );
+                        Log("CreateCTP succeeded!");
+
+                        pane.DockPosition = MsoCTPDockPosition.msoCTPDockPositionRight;
+                        pane.DockPositionRestrict = MsoCTPDockPositionRestrict.msoCTPDockPositionRestrictNone;
+
+                        try
+                        {
+                            pane.Width = 560;
+                        }
+                        catch (Exception wEx)
+                        {
+                            Log($"Width set error: {wEx.Message}");
+                        }
+
+                        SpecPaneControl control = pane.ContentControl as SpecPaneControl;
+                        if (control != null)
+                        {
+                            Log("Initializing SpecPaneControl in CustomTaskPane...");
+                            control.Initialize(_excelApp, pane, _catalogStore);
+                            Log("SpecPaneControl initialized successfully");
+                        }
+
+                        pane.DockPositionStateChange += (CustomTaskPane ctp) =>
+                        {
+                            try
+                            {
+                                if (ctp.DockPosition == MsoCTPDockPosition.msoCTPDockPositionRight ||
+                                    ctp.DockPosition == MsoCTPDockPosition.msoCTPDockPositionLeft)
+                                {
+                                    try { ctp.Width = 560; } catch { }
+                                }
+                                else if (ctp.DockPosition == MsoCTPDockPosition.msoCTPDockPositionBottom ||
+                                         ctp.DockPosition == MsoCTPDockPosition.msoCTPDockPositionTop)
+                                {
+                                    try { ctp.Height = 360; } catch { }
+                                }
+
+                                control?.OnDockPositionChanged();
+                            }
+                            catch { }
+                        };
+
+                        _taskPanes[hwnd] = pane;
+                        _paneControls[hwnd] = control;
+
+                        pane.Visible = true;
+                        Log($"CustomTaskPane visible is now true for Hwnd={hwnd}");
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"CreateCTP failed or blocked by policy: {ex.Message}. Switching to fallback floating window.");
+                        if (_paneControls.TryGetValue(hwnd, out var oldCtrl))
+                        {
+                            _paneControls.Remove(hwnd);
+                            try { oldCtrl?.Dispose(); } catch { }
+                        }
+                        if (_taskPanes.TryGetValue(hwnd, out var oldPane))
+                        {
+                            _taskPanes.Remove(hwnd);
+                            ReleaseComObjectSafe(oldPane);
+                        }
+                    }
+                }
+                else
+                {
+                    Log("CTPFactory is null. Switching to fallback floating window.");
                 }
             }
-            else
+            finally
             {
-                Log("CTPFactory is null. Switching to fallback floating window.");
+                ReleaseComObjectSafe(activeWindow);
             }
 
             CreateOrShowFloatingWindow();
@@ -253,7 +490,8 @@ namespace SpecHelper
 
                     if (_excelApp != null)
                     {
-                        _floatingPaneControl.Initialize(_excelApp, null);
+                        EnsureCatalogStore();
+                        _floatingPaneControl.Initialize(_excelApp, null, _catalogStore);
                     }
                     Log("Fallback floating window created successfully.");
                 }
@@ -272,11 +510,9 @@ namespace SpecHelper
 
         private void ReloadAllOpenCatalogs()
         {
-            foreach (var ctrl in _paneControls.Values)
-            {
-                try { ctrl?.ReloadAllCatalogs(); } catch { }
-            }
-            try { _floatingPaneControl?.ReloadAllCatalogs(); } catch { }
+            CleanupClosedWindowPanes();
+            EnsureCatalogStore();
+            _ = _catalogStore.ReloadAllAsync(_shutdownCts?.Token ?? CancellationToken.None);
         }
 
         #endregion
@@ -323,12 +559,14 @@ namespace SpecHelper
         public void OnSettingsClicked(IRibbonControl control)
         {
             Log("OnSettingsClicked");
-            var config = ConfigManager.Load();
+            CleanupClosedWindowPanes();
+            EnsureCatalogStore();
+            var config = _catalogStore.Config;
             using (var form = new SettingsForm(config))
             {
                 if (form.ShowDialog() == DialogResult.OK)
                 {
-                    ReloadAllOpenCatalogs();
+                    _ = _catalogStore.UpdateConfigAsync(form.CurrentConfig, reloadAll: true, _shutdownCts?.Token ?? CancellationToken.None);
                 }
             }
         }
@@ -337,28 +575,52 @@ namespace SpecHelper
         {
             try
             {
-                if (_excelApp != null && _excelApp.ActiveWindow != null)
-                {
-                    dynamic activeWindow = _excelApp.ActiveWindow;
-                    int hwnd = (int)activeWindow.Hwnd;
+                CleanupClosedWindowPanes();
 
-                    if (_taskPanes.TryGetValue(hwnd, out CustomTaskPane existingPane))
+                if (_excelApp != null)
+                {
+                    Excel.Window activeWindow = null;
+                    int hwnd = 0;
+                    bool hasActiveWindow = false;
+                    try
                     {
-                        try
+                        activeWindow = _excelApp.ActiveWindow;
+                        if (activeWindow != null)
                         {
-                            existingPane.Visible = !existingPane.Visible;
-                            Log($"TogglePane: Hwnd={hwnd}, CTP visible now {existingPane.Visible}");
-                            return;
-                        }
-                        catch
-                        {
-                            _taskPanes.Remove(hwnd);
-                            _paneControls.Remove(hwnd);
+                            hwnd = activeWindow.Hwnd;
+                            hasActiveWindow = true;
                         }
                     }
+                    finally
+                    {
+                        ReleaseComObjectSafe(activeWindow);
+                    }
 
-                    CreateAndShowPaneForActiveWindow();
-                    return;
+                    if (hasActiveWindow)
+                    {
+                        if (_taskPanes.TryGetValue(hwnd, out CustomTaskPane existingPane))
+                        {
+                            try
+                            {
+                                existingPane.Visible = !existingPane.Visible;
+                                Log($"TogglePane: Hwnd={hwnd}, CTP visible now {existingPane.Visible}");
+                                return;
+                            }
+                            catch
+                            {
+                                if (_paneControls.TryGetValue(hwnd, out var deadCtrl))
+                                {
+                                    _paneControls.Remove(hwnd);
+                                    try { deadCtrl?.Dispose(); } catch { }
+                                }
+                                _taskPanes.Remove(hwnd);
+                                ReleaseComObjectSafe(existingPane);
+                            }
+                        }
+
+                        CreateAndShowPaneForActiveWindow();
+                        return;
+                    }
                 }
 
                 if (_floatingForm != null && !_floatingForm.IsDisposed)

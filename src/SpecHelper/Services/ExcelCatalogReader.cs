@@ -12,8 +12,13 @@ namespace SpecHelper.Services
 {
     public static class ExcelCatalogReader
     {
-        public static (CatalogNode RootNode, List<CatalogItem> AllItems) LoadCatalog(string filePath, CatalogType catalogType)
+        public static (CatalogNode RootNode, List<CatalogItem> AllItems) LoadCatalog(
+            string filePath,
+            CatalogType catalogType,
+            CancellationToken cancellationToken = default(CancellationToken))
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var root = new CatalogNode("Все разделы", string.Empty);
             var allItems = new List<CatalogItem>();
 
@@ -22,7 +27,7 @@ namespace SpecHelper.Services
                 return (root, allItems);
             }
 
-            FileStream stream = OpenFileWithRetry(filePath);
+            FileStream stream = OpenFileWithRetry(filePath, cancellationToken);
             if (stream == null)
             {
                 return (root, allItems);
@@ -119,15 +124,19 @@ namespace SpecHelper.Services
             return (root, allItems);
         }
 
-        public static TechProcessCatalogData LoadTechProcesses(string filePath)
+        public static TechProcessCatalogData LoadTechProcesses(
+            string filePath,
+            CancellationToken cancellationToken = default(CancellationToken))
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var data = new TechProcessCatalogData();
             if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
             {
                 return data;
             }
 
-            FileStream stream = OpenFileWithRetry(filePath);
+            FileStream stream = OpenFileWithRetry(filePath, cancellationToken);
             if (stream == null)
             {
                 return data;
@@ -277,13 +286,14 @@ namespace SpecHelper.Services
             return row[colIndex]?.ToString()?.Trim() ?? string.Empty;
         }
 
-        private static FileStream OpenFileWithRetry(string filePath)
+        private static FileStream OpenFileWithRetry(string filePath, CancellationToken cancellationToken = default(CancellationToken))
         {
             int retries = 4;
             int delayMs = 250;
 
             for (int i = 0; i < retries; i++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
                     return new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
@@ -292,7 +302,17 @@ namespace SpecHelper.Services
                 {
                     if (i == retries - 1)
                         throw;
-                    Thread.Sleep(delayMs);
+                    if (cancellationToken.CanBeCanceled)
+                    {
+                        if (cancellationToken.WaitHandle.WaitOne(delayMs))
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                        }
+                    }
+                    else
+                    {
+                        Thread.Sleep(delayMs);
+                    }
                 }
             }
 

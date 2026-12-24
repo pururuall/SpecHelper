@@ -16,6 +16,7 @@ namespace SpecHelper.Models
         public int SplitterDistance { get; set; } = 240;
         public bool IsTreeCollapsed { get; set; } = false;
         public bool AutoAdvanceRow { get; set; } = true;
+        public bool ConfirmOverwrite { get; set; } = false;
         public bool SearchCurrentFolderOnly { get; set; } = false;
         public int WindowWidth { get; set; } = 450;
     }

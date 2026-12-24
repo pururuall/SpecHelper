@@ -14,5 +14,7 @@ using System.Runtime.InteropServices;
 [assembly: ComVisible(true)]
 [assembly: Guid("B3E7A912-8874-421D-B8D2-4759A15F3320")]
 
-[assembly: AssemblyVersion("1.2.1.0")]
+// AssemblyVersion зафиксирован на 1.0.0.0 для неизменности COM-регистрации в HKCU.
+// При релизах повышается только AssemblyFileVersion.
+[assembly: AssemblyVersion("1.0.0.0")]
 [assembly: AssemblyFileVersion("1.2.1.0")]

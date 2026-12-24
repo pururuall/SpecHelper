@@ -16,6 +16,7 @@ namespace SpecHelper.UI
         private TextBox txtTechProcesses;
         private CheckBox chkAutoSync;
         private CheckBox chkAutoAdvance;
+        private CheckBox chkConfirmOverwrite;
         private NumericUpDown numDebounce;
         private Button btnSave;
         private Button btnCancel;
@@ -33,7 +34,7 @@ namespace SpecHelper.UI
         {
             this.Text = "Настройки справочников SpecHelper";
             this.Width = 620;
-            this.Height = 490;
+            this.Height = 515;
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
             this.MaximizeBox = false;
             this.MinimizeBox = false;
@@ -99,27 +100,34 @@ namespace SpecHelper.UI
                 AutoSize = true
             };
 
+            chkConfirmOverwrite = new CheckBox
+            {
+                Text = "Предупреждать перед перезаписью непустых ячеек",
+                Location = new Point(15, 363),
+                AutoSize = true
+            };
+
             var lblDebounce = new Label
             {
                 Text = "Задержка обновления (мс):",
-                Location = new Point(15, 368),
+                Location = new Point(15, 393),
                 AutoSize = true
             };
 
             numDebounce = new NumericUpDown
             {
-                Location = new Point(185, 366),
+                Location = new Point(185, 391),
                 Width = 80,
                 Minimum = 200,
                 Maximum = 5000,
                 Increment = 100
             };
 
-            this.Controls.AddRange(new Control[] { chkAutoSync, chkAutoAdvance, lblDebounce, numDebounce });
+            this.Controls.AddRange(new Control[] { chkAutoSync, chkAutoAdvance, chkConfirmOverwrite, lblDebounce, numDebounce });
 
             // Кнопки
-            btnSave = new Button { Text = "Сохранить", DialogResult = DialogResult.OK, Location = new Point(390, 403), Width = 95, Height = 30 };
-            btnCancel = new Button { Text = "Отмена", DialogResult = DialogResult.Cancel, Location = new Point(495, 403), Width = 92, Height = 30 };
+            btnSave = new Button { Text = "Сохранить", DialogResult = DialogResult.OK, Location = new Point(390, 428), Width = 95, Height = 30 };
+            btnCancel = new Button { Text = "Отмена", DialogResult = DialogResult.Cancel, Location = new Point(495, 428), Width = 92, Height = 30 };
 
             btnSave.Click += BtnSave_Click;
             this.AcceptButton = btnSave;
@@ -138,6 +146,7 @@ namespace SpecHelper.UI
 
             chkAutoSync.Checked = CurrentConfig.AutoSyncEnabled;
             chkAutoAdvance.Checked = CurrentConfig.AutoAdvanceRow;
+            chkConfirmOverwrite.Checked = CurrentConfig.ConfirmOverwrite;
             numDebounce.Value = Math.Max(200, Math.Min(5000, CurrentConfig.SyncDebounceMs));
         }
 
@@ -168,6 +177,7 @@ namespace SpecHelper.UI
             CurrentConfig.TechProcessesPath = txtTechProcesses.Text.Trim();
             CurrentConfig.AutoSyncEnabled = chkAutoSync.Checked;
             CurrentConfig.AutoAdvanceRow = chkAutoAdvance.Checked;
+            CurrentConfig.ConfirmOverwrite = chkConfirmOverwrite.Checked;
             CurrentConfig.SyncDebounceMs = (int)numDebounce.Value;
 
             ConfigManager.Save(CurrentConfig);
