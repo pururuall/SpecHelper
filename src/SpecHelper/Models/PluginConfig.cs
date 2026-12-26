@@ -13,12 +13,18 @@ namespace SpecHelper.Models
 
         public bool AutoSyncEnabled { get; set; } = true;
         public int SyncDebounceMs { get; set; } = 800;
-        public int SplitterDistance { get; set; } = 240;
+        public int SplitterDistance { get; set; } = 180;
+        public int SplitterDistanceHorizontal { get; set; } = 0;
+        public int SplitterDistanceVertical { get; set; } = 220;
+        public int TpSplitterDistanceHorizontal { get; set; } = 0;
+        public int TpSplitterDistanceVertical { get; set; } = 0;
         public bool IsTreeCollapsed { get; set; } = false;
         public bool AutoAdvanceRow { get; set; } = true;
         public bool ConfirmOverwrite { get; set; } = false;
         public bool SearchCurrentFolderOnly { get; set; } = false;
-        public int WindowWidth { get; set; } = 450;
+        public int WindowWidth { get; set; } = 560;
+        public int WindowHeight { get; set; } = 360;
+        public string DockPosition { get; set; } = "Right";
     }
 
     public class TechOperationItem
@@ -41,6 +47,8 @@ namespace SpecHelper.Models
         {
             get
             {
+                if (string.IsNullOrWhiteSpace(Name) && string.IsNullOrWhiteSpace(Composition))
+                    return "(без состава операций)";
                 if (string.IsNullOrWhiteSpace(Name))
                     return Composition;
                 if (string.IsNullOrWhiteSpace(Composition))

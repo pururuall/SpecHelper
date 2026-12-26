@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Extensibility;
@@ -19,6 +20,10 @@ namespace SpecHelper
     [ProgId("SpecHelper.AddIn")]
     public class AddIn : IDTExtensibility2, IRibbonExtensibility, ICustomTaskPaneConsumer
     {
+        public const long DefaultMaxLogBytes = 2L * 1024L * 1024L;
+        private static readonly object _logLock = new object();
+        private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+
         private static readonly string LogFile = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "SpecHelper", "addin_debug.log"
@@ -26,11 +31,49 @@ namespace SpecHelper
 
         public static void Log(string message)
         {
+            WriteLogLine(LogFile, message, DefaultMaxLogBytes);
+        }
+
+        public static void WriteLogLine(string logFilePath, string message, long maxBytes = DefaultMaxLogBytes)
+        {
+            if (string.IsNullOrWhiteSpace(logFilePath))
+            {
+                return;
+            }
+
             try
             {
-                var dir = Path.GetDirectoryName(LogFile);
-                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                File.AppendAllText(LogFile, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {message}\r\n");
+                lock (_logLock)
+                {
+                    var dir = Path.GetDirectoryName(logFilePath);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                    {
+                        Directory.CreateDirectory(dir);
+                    }
+
+                    if (maxBytes > 0 && File.Exists(logFilePath))
+                    {
+                        var info = new FileInfo(logFilePath);
+                        if (info.Length >= maxBytes)
+                        {
+                            string backupPath = logFilePath + ".old";
+                            try
+                            {
+                                if (File.Exists(backupPath))
+                                {
+                                    File.Delete(backupPath);
+                                }
+                                File.Move(logFilePath, backupPath);
+                            }
+                            catch
+                            {
+                                File.WriteAllText(logFilePath, string.Empty, Utf8NoBom);
+                            }
+                        }
+                    }
+
+                    File.AppendAllText(logFilePath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {message}\r\n", Utf8NoBom);
+                }
             }
             catch { }
         }
@@ -60,9 +103,33 @@ namespace SpecHelper
             };
         }
 
+        private const int WH_KEYBOARD = 2;
+        private const int HC_ACTION = 0;
+        private const int VK_CONTROL = 0x11;
+        private const int VK_SHIFT = 0x10;
+        private const int VK_MENU = 0x12;
+
+        private delegate IntPtr KeyboardHookProc(int code, IntPtr wParam, IntPtr lParam);
+
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr SetWindowsHookEx(int idHook, KeyboardHookProc lpfn, IntPtr hMod, uint dwThreadId);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern short GetKeyState(int nVirtKey);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
 
         private Excel.Application _excelApp;
         private readonly Dictionary<int, CustomTaskPane> _taskPanes = new Dictionary<int, CustomTaskPane>();
@@ -74,6 +141,8 @@ namespace SpecHelper
         private IRibbonUI _ribbon;
         private WindowsFormsSynchronizationContext _uiContext;
         private CancellationTokenSource _shutdownCts;
+        private IntPtr _keyboardHookHandle = IntPtr.Zero;
+        private KeyboardHookProc _keyboardHookProc;
         private bool _eventsSubscribed;
 
         public int TrackedPaneCount => _taskPanes.Count;
@@ -106,6 +175,161 @@ namespace SpecHelper
             {
                 _catalogStore = new CatalogStore();
                 _catalogStore.EnsureInitialized();
+            }
+        }
+
+        private void InstallKeyboardHook()
+        {
+            if (_keyboardHookHandle != IntPtr.Zero)
+            {
+                return;
+            }
+
+            try
+            {
+                _keyboardHookProc = KeyboardHookCallback;
+                _keyboardHookHandle = SetWindowsHookEx(WH_KEYBOARD, _keyboardHookProc, IntPtr.Zero, GetCurrentThreadId());
+                if (_keyboardHookHandle == IntPtr.Zero)
+                {
+                    Log($"Failed to install WH_KEYBOARD hook (Win32 error={Marshal.GetLastWin32Error()}).");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"InstallKeyboardHook error: {ex.Message}");
+            }
+        }
+
+        private void UninstallKeyboardHook()
+        {
+            if (_keyboardHookHandle == IntPtr.Zero)
+            {
+                return;
+            }
+
+            try
+            {
+                UnhookWindowsHookEx(_keyboardHookHandle);
+            }
+            catch { }
+            finally
+            {
+                _keyboardHookHandle = IntPtr.Zero;
+                _keyboardHookProc = null;
+            }
+        }
+
+        private IntPtr KeyboardHookCallback(int code, IntPtr wParam, IntPtr lParam)
+        {
+            try
+            {
+                if (code == HC_ACTION)
+                {
+                    long lp = lParam.ToInt64();
+                    bool isKeyDown = (lp & 0x80000000L) == 0;
+                    bool isRepeat = (lp & 0x40000000L) != 0;
+                    if (isKeyDown && !isRepeat && wParam == (IntPtr)Keys.B)
+                    {
+                        bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                        bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                        bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
+                        if (ctrlDown && shiftDown && !altDown)
+                        {
+                            if (_uiContext != null)
+                            {
+                                _uiContext.Post(_ => HandleCtrlShiftBHotkey(), null);
+                            }
+                            else
+                            {
+                                HandleCtrlShiftBHotkey();
+                            }
+                            return (IntPtr)1;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"KeyboardHookCallback error: {ex.Message}");
+            }
+
+            return CallNextHookEx(_keyboardHookHandle, code, wParam, lParam);
+        }
+
+        private void HandleCtrlShiftBHotkey()
+        {
+            try
+            {
+                CleanupClosedWindowPanes();
+
+                if (_excelApp != null)
+                {
+                    Excel.Window activeWindow = null;
+                    int hwnd = 0;
+                    bool hasActiveWindow = false;
+                    try
+                    {
+                        activeWindow = _excelApp.ActiveWindow;
+                        if (activeWindow != null)
+                        {
+                            hwnd = activeWindow.Hwnd;
+                            hasActiveWindow = true;
+                        }
+                    }
+                    finally
+                    {
+                        ReleaseComObjectSafe(activeWindow);
+                    }
+
+                    if (hasActiveWindow)
+                    {
+                        if (_taskPanes.TryGetValue(hwnd, out var existingPane) &&
+                            _paneControls.TryGetValue(hwnd, out var existingCtrl))
+                        {
+                            if (existingPane.Visible)
+                            {
+                                if (existingCtrl != null && existingCtrl.ContainsFocus)
+                                {
+                                    existingPane.Visible = false;
+                                }
+                                else
+                                {
+                                    existingCtrl?.FocusActiveSearchBox();
+                                }
+                                return;
+                            }
+                        }
+
+                        TogglePane();
+                        if (_paneControls.TryGetValue(hwnd, out var shownCtrl))
+                        {
+                            shownCtrl?.FocusActiveSearchBox();
+                        }
+                        return;
+                    }
+                }
+
+                if (_floatingForm != null && !_floatingForm.IsDisposed && _floatingForm.Visible)
+                {
+                    if (_floatingPaneControl != null && _floatingPaneControl.ContainsFocus)
+                    {
+                        _floatingForm.Hide();
+                    }
+                    else
+                    {
+                        _floatingForm.BringToFront();
+                        _floatingPaneControl?.FocusActiveSearchBox();
+                    }
+                }
+                else
+                {
+                    TogglePane();
+                    _floatingPaneControl?.FocusActiveSearchBox();
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"HandleCtrlShiftBHotkey error: {ex.Message}");
             }
         }
 
@@ -267,6 +491,7 @@ namespace SpecHelper
             EnsureUiContext();
             EnsureCatalogStore();
             SubscribeExcelEvents();
+            InstallKeyboardHook();
             Log("OnConnection completed");
         }
 
@@ -276,6 +501,7 @@ namespace SpecHelper
             EnsureUiContext();
             EnsureCatalogStore();
             SubscribeExcelEvents();
+            InstallKeyboardHook();
             UpdateService.CheckForUpdatesAsync(_excelApp, _uiContext, _shutdownCts.Token);
             Log("OnStartupComplete end");
         }
@@ -283,6 +509,7 @@ namespace SpecHelper
         public void OnDisconnection(ext_DisconnectMode RemoveMode, ref Array custom)
         {
             Log("OnDisconnection");
+            UninstallKeyboardHook();
             try { _shutdownCts?.Cancel(); } catch { }
             try { _shutdownCts?.Dispose(); } catch { }
             _shutdownCts = null;
@@ -330,6 +557,12 @@ namespace SpecHelper
         public void OnBeginShutdown(ref Array custom)
         {
             Log("OnBeginShutdown");
+            UninstallKeyboardHook();
+            foreach (var ctrl in _paneControls.Values)
+            {
+                try { ctrl?.FlushPendingConfigSave(); } catch { }
+            }
+            try { _floatingPaneControl?.FlushPendingConfigSave(); } catch { }
             try { _shutdownCts?.Cancel(); } catch { }
             try { TemplateService.CloseBackgroundWorkbook(); } catch { }
         }
@@ -346,6 +579,21 @@ namespace SpecHelper
         {
             Log("CTPFactoryAvailable received (on-demand mode)");
             _ctpFactory = CTPFactoryInst;
+        }
+
+        private static MsoCTPDockPosition ParseDockPosition(string dockPosition)
+        {
+            switch (ConfigManager.NormalizeDockPosition(dockPosition))
+            {
+                case "Left":
+                    return MsoCTPDockPosition.msoCTPDockPositionLeft;
+                case "Bottom":
+                    return MsoCTPDockPosition.msoCTPDockPositionBottom;
+                case "Top":
+                    return MsoCTPDockPosition.msoCTPDockPositionTop;
+                default:
+                    return MsoCTPDockPosition.msoCTPDockPositionRight;
+            }
         }
 
         private void CreateAndShowPaneForActiveWindow()
@@ -380,22 +628,41 @@ namespace SpecHelper
                         );
                         Log("CreateCTP succeeded!");
 
-                        pane.DockPosition = MsoCTPDockPosition.msoCTPDockPositionRight;
+                        var cfg = _catalogStore.Config;
+                        MsoCTPDockPosition desiredDock = ParseDockPosition(cfg?.DockPosition);
+                        try
+                        {
+                            pane.DockPosition = desiredDock;
+                        }
+                        catch (Exception dEx)
+                        {
+                            Log($"DockPosition set error: {dEx.Message}");
+                            pane.DockPosition = MsoCTPDockPosition.msoCTPDockPositionRight;
+                        }
                         pane.DockPositionRestrict = MsoCTPDockPositionRestrict.msoCTPDockPositionRestrictNone;
 
                         try
                         {
-                            pane.Width = 560;
+                            if (pane.DockPosition == MsoCTPDockPosition.msoCTPDockPositionBottom ||
+                                pane.DockPosition == MsoCTPDockPosition.msoCTPDockPositionTop)
+                            {
+                                pane.Height = ConfigManager.ClampPaneHeight(cfg?.WindowHeight ?? 0);
+                            }
+                            else
+                            {
+                                pane.Width = ConfigManager.ClampPaneWidth(cfg?.WindowWidth ?? 0);
+                            }
                         }
                         catch (Exception wEx)
                         {
-                            Log($"Width set error: {wEx.Message}");
+                            Log($"Pane size set error: {wEx.Message}");
                         }
 
                         SpecPaneControl control = pane.ContentControl as SpecPaneControl;
                         if (control != null)
                         {
                             Log("Initializing SpecPaneControl in CustomTaskPane...");
+                            control.HotkeyToggleRequested += HandleCtrlShiftBHotkey;
                             control.Initialize(_excelApp, pane, _catalogStore);
                             Log("SpecPaneControl initialized successfully");
                         }
@@ -404,15 +671,16 @@ namespace SpecHelper
                         {
                             try
                             {
+                                var currentCfg = _catalogStore?.Config;
                                 if (ctp.DockPosition == MsoCTPDockPosition.msoCTPDockPositionRight ||
                                     ctp.DockPosition == MsoCTPDockPosition.msoCTPDockPositionLeft)
                                 {
-                                    try { ctp.Width = 560; } catch { }
+                                    try { ctp.Width = ConfigManager.ClampPaneWidth(currentCfg?.WindowWidth ?? 0); } catch { }
                                 }
                                 else if (ctp.DockPosition == MsoCTPDockPosition.msoCTPDockPositionBottom ||
                                          ctp.DockPosition == MsoCTPDockPosition.msoCTPDockPositionTop)
                                 {
-                                    try { ctp.Height = 360; } catch { }
+                                    try { ctp.Height = ConfigManager.ClampPaneHeight(currentCfg?.WindowHeight ?? 0); } catch { }
                                 }
 
                                 control?.OnDockPositionChanged();
@@ -462,10 +730,11 @@ namespace SpecHelper
                 if (_floatingForm == null || _floatingForm.IsDisposed)
                 {
                     Log("Creating fallback floating window (Form TopMost)...");
+                    EnsureCatalogStore();
                     _floatingForm = new Form
                     {
                         Text = "Справочник спецификаций",
-                        Width = 580,
+                        Width = ConfigManager.ClampPaneWidth(_catalogStore.Config?.WindowWidth ?? 0),
                         Height = 720,
                         MinimumSize = new System.Drawing.Size(350, 400),
                         StartPosition = FormStartPosition.CenterScreen,
@@ -477,6 +746,7 @@ namespace SpecHelper
                     {
                         Dock = DockStyle.Fill
                     };
+                    _floatingPaneControl.HotkeyToggleRequested += HandleCtrlShiftBHotkey;
                     _floatingForm.Controls.Add(_floatingPaneControl);
 
                     _floatingForm.FormClosing += (s, e) =>
@@ -561,6 +831,11 @@ namespace SpecHelper
             Log("OnSettingsClicked");
             CleanupClosedWindowPanes();
             EnsureCatalogStore();
+            foreach (var ctrl in _paneControls.Values)
+            {
+                try { ctrl?.FlushPendingConfigSave(); } catch { }
+            }
+            try { _floatingPaneControl?.FlushPendingConfigSave(); } catch { }
             var config = _catalogStore.Config;
             using (var form = new SettingsForm(config))
             {

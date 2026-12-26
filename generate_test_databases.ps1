@@ -1,5 +1,8 @@
-﻿$ErrorActionPreference = "Stop"
-$dbDir = "D:\EXCEL mibil\databases"
+﻿param(
+    [string]$OutputDir = (Join-Path $PSScriptRoot ".scratch\test_databases")
+)
+$ErrorActionPreference = "Stop"
+$dbDir = $OutputDir
 if (-not (Test-Path $dbDir)) {
     New-Item -ItemType Directory -Path $dbDir | Out-Null
 }

@@ -12,6 +12,8 @@ namespace SpecHelper.Services
 {
     public static class ExcelCatalogReader
     {
+        private const int MaxHeaderSearchRows = 10;
+
         public static (CatalogNode RootNode, List<CatalogItem> AllItems) LoadCatalog(
             string filePath,
             CatalogType catalogType,
@@ -44,84 +46,229 @@ namespace SpecHelper.Services
                     }
                 });
 
-                if (result.Tables.Count == 0)
+                return ParseCatalogFromDataSet(result, catalogType);
+            }
+        }
+
+        public static (CatalogNode RootNode, List<CatalogItem> AllItems) ParseCatalogFromDataSet(
+            DataSet dataSet,
+            CatalogType catalogType)
+        {
+            var root = new CatalogNode("Все разделы", string.Empty);
+            var allItems = new List<CatalogItem>();
+
+            if (dataSet == null || dataSet.Tables.Count == 0)
+            {
+                return (root, allItems);
+            }
+
+            var detectedSheets = new List<(DataTable Table, HeaderMatch Match)>();
+            foreach (DataTable table in dataSet.Tables)
+            {
+                if (table == null || table.Rows.Count < 2 || table.Columns.Count == 0)
                 {
-                    return (root, allItems);
+                    continue;
                 }
 
-                var table = result.Tables[0];
-                if (table.Rows.Count < 2)
+                var match = DetectHeaderRow(table);
+                if (match.MatchedRoles >= 1)
                 {
-                    return (root, allItems);
+                    detectedSheets.Add((table, match));
                 }
+            }
 
-                int colDesignation = -1;
+            if (detectedSheets.Count == 0)
+            {
+                // Fallback: первый непустой лист со старыми/нестандартными заголовками
+                foreach (DataTable table in dataSet.Tables)
+                {
+                    if (table != null && table.Rows.Count >= 2 && table.Columns.Count > 0)
+                    {
+                        var fallback = new HeaderMatch
+                        {
+                            RowIndex = 0,
+                            ColDesignation = 0,
+                            ColName = table.Columns.Count > 1 ? 1 : -1,
+                            ColFolder = table.Columns.Count > 2 ? 2 : -1,
+                            MatchedRoles = 0
+                        };
+                        detectedSheets.Add((table, fallback));
+                        break;
+                    }
+                }
+            }
+
+            bool multipleSheets = detectedSheets.Count > 1;
+            foreach (var entry in detectedSheets)
+            {
+                ParseCatalogSheet(entry.Table, entry.Match, catalogType, multipleSheets, root, allItems);
+            }
+
+            return (root, allItems);
+        }
+
+        private struct HeaderMatch
+        {
+            public int RowIndex;
+            public int ColDesignation;
+            public int ColName;
+            public int ColFolder;
+            public int MatchedRoles;
+        }
+
+        private static HeaderMatch DetectHeaderRow(DataTable table)
+        {
+            var best = new HeaderMatch
+            {
+                RowIndex = -1,
+                ColDesignation = -1,
+                ColName = -1,
+                ColFolder = -1,
+                MatchedRoles = 0
+            };
+
+            int limit = Math.Min(MaxHeaderSearchRows, table.Rows.Count);
+            for (int r = 0; r < limit; r++)
+            {
+                int colDesig = -1;
                 int colName = -1;
                 int colFolder = -1;
+                var row = table.Rows[r];
 
-                var headerRow = table.Rows[0];
                 for (int c = 0; c < table.Columns.Count; c++)
                 {
-                    var val = headerRow[c]?.ToString()?.Trim() ?? string.Empty;
-                    if (string.Equals(val, "Обозначение", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(val, "Артикул", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(val, "Код", StringComparison.OrdinalIgnoreCase))
+                    var val = row[c]?.ToString()?.Trim() ?? string.Empty;
+                    if (string.IsNullOrEmpty(val))
                     {
-                        colDesignation = c;
+                        continue;
                     }
-                    else if (string.Equals(val, "Наименование", StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(val, "Название", StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(val, "Описание", StringComparison.OrdinalIgnoreCase))
+
+                    if (colDesig == -1 && (
+                        string.Equals(val, "Обозначение", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(val, "Артикул", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(val, "Код", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(val, "Шифр", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        colDesig = c;
+                    }
+                    else if (colName == -1 && (
+                        string.Equals(val, "Наименование", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(val, "Название", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(val, "Описание", StringComparison.OrdinalIgnoreCase)))
                     {
                         colName = c;
                     }
-                    else if (string.Equals(val, "Папка", StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(val, "Наименование папки", StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(val, "Категория", StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(val, "Раздел", StringComparison.OrdinalIgnoreCase))
+                    else if (colFolder == -1 && (
+                        string.Equals(val, "Папка", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(val, "Наименование папки", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(val, "Категория", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(val, "Раздел", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(val, "Группа", StringComparison.OrdinalIgnoreCase)))
                     {
                         colFolder = c;
                     }
                 }
 
-                if (colDesignation == -1) colDesignation = 0;
-                if (colName == -1 && table.Columns.Count > 1) colName = 1;
-                if (colFolder == -1 && table.Columns.Count > 2) colFolder = 2;
-
-                for (int r = 1; r < table.Rows.Count; r++)
+                int roles = (colDesig >= 0 ? 1 : 0) + (colName >= 0 ? 1 : 0) + (colFolder >= 0 ? 1 : 0);
+                if (roles > best.MatchedRoles)
                 {
-                    var row = table.Rows[r];
-                    var designation = colDesignation >= 0 && colDesignation < table.Columns.Count
-                        ? row[colDesignation]?.ToString()?.Trim() ?? string.Empty
-                        : string.Empty;
-
-                    var name = colName >= 0 && colName < table.Columns.Count
-                        ? row[colName]?.ToString()?.Trim() ?? string.Empty
-                        : string.Empty;
-
-                    var folder = colFolder >= 0 && colFolder < table.Columns.Count
-                        ? row[colFolder]?.ToString()?.Trim() ?? string.Empty
-                        : string.Empty;
-
-                    if (string.IsNullOrEmpty(designation) && string.IsNullOrEmpty(name))
+                    best = new HeaderMatch
                     {
-                        continue;
-                    }
-
-                    var item = new CatalogItem
-                    {
-                        Designation = designation,
-                        Name = name,
-                        CategoryPath = folder,
-                        CatalogType = catalogType
+                        RowIndex = r,
+                        ColDesignation = colDesig,
+                        ColName = colName,
+                        ColFolder = colFolder,
+                        MatchedRoles = roles
                     };
-
-                    allItems.Add(item);
-                    AddCatalogItemToTree(root, item);
                 }
             }
 
-            return (root, allItems);
+            return best;
+        }
+
+        private static void ParseCatalogSheet(
+            DataTable table,
+            HeaderMatch match,
+            CatalogType catalogType,
+            bool useSheetNameWhenFolderEmpty,
+            CatalogNode root,
+            List<CatalogItem> allItems)
+        {
+            int colDesignation = match.ColDesignation;
+            int colName = match.ColName;
+            int colFolder = match.ColFolder;
+
+            if (match.MatchedRoles == 0)
+            {
+                if (colDesignation == -1) colDesignation = 0;
+                if (colName == -1 && table.Columns.Count > 1) colName = 1;
+                if (colFolder == -1 && table.Columns.Count > 2) colFolder = 2;
+            }
+            else
+            {
+                if (colDesignation == -1 && colName != 0 && colFolder != 0) colDesignation = 0;
+                if (colName == -1 && table.Columns.Count > 1 && colDesignation != 1 && colFolder != 1) colName = 1;
+            }
+
+            var headerRow = table.Rows[match.RowIndex];
+            var extraColumns = new List<KeyValuePair<int, string>>();
+            var seenExtraNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (int c = 0; c < table.Columns.Count; c++)
+            {
+                if (c == colDesignation || c == colName || c == colFolder)
+                {
+                    continue;
+                }
+
+                string headerName = headerRow[c]?.ToString()?.Trim() ?? string.Empty;
+                if (!string.IsNullOrEmpty(headerName) && seenExtraNames.Add(headerName))
+                {
+                    extraColumns.Add(new KeyValuePair<int, string>(c, headerName));
+                }
+            }
+
+            string sheetFallbackFolder = useSheetNameWhenFolderEmpty
+                ? (table.TableName?.Trim() ?? string.Empty)
+                : string.Empty;
+
+            for (int r = match.RowIndex + 1; r < table.Rows.Count; r++)
+            {
+                var row = table.Rows[r];
+                var designation = GetCellText(row, colDesignation);
+                var name = GetCellText(row, colName);
+                var folder = GetCellText(row, colFolder);
+
+                if (string.IsNullOrEmpty(designation) && string.IsNullOrEmpty(name))
+                {
+                    continue;
+                }
+
+                if (string.IsNullOrEmpty(folder) && !string.IsNullOrEmpty(sheetFallbackFolder))
+                {
+                    folder = sheetFallbackFolder;
+                }
+
+                var item = new CatalogItem
+                {
+                    Designation = designation,
+                    Name = name,
+                    CategoryPath = folder,
+                    CatalogType = catalogType
+                };
+
+                for (int e = 0; e < extraColumns.Count; e++)
+                {
+                    string extraVal = GetCellText(row, extraColumns[e].Key);
+                    if (!string.IsNullOrEmpty(extraVal))
+                    {
+                        item.ExtraColumns[extraColumns[e].Value] = extraVal;
+                    }
+                }
+
+                allItems.Add(item);
+                AddCatalogItemToTree(root, item);
+            }
         }
 
         public static TechProcessCatalogData LoadTechProcesses(

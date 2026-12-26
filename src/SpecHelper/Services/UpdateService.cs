@@ -621,6 +621,9 @@ if not ""%XCOPY_ERR%""==""0"" goto copy_error
 
 if exist ""%TARGET_DIR%\mscorlib.dll"" del /f /q ""%TARGET_DIR%\mscorlib.dll"" >nul 2>&1
 if exist ""%TARGET_DIR%\System.*.dll"" del /f /q ""%TARGET_DIR%\System.*.dll"" >nul 2>&1
+if exist ""%TARGET_DIR%\OFFICE.DLL"" del /f /q ""%TARGET_DIR%\OFFICE.DLL"" >nul 2>&1
+if exist ""%TARGET_DIR%\Microsoft.Office.Interop.Excel.dll"" del /f /q ""%TARGET_DIR%\Microsoft.Office.Interop.Excel.dll"" >nul 2>&1
+if exist ""%TARGET_DIR%\extensibility.dll"" del /f /q ""%TARGET_DIR%\extensibility.dll"" >nul 2>&1
 
 echo Снятие блокировки Windows... >> ""%LOGFILE%""
 powershell -NoProfile -ExecutionPolicy Bypass -Command ""Get-ChildItem -LiteralPath $env:TARGET_DIR -Recurse -ErrorAction SilentlyContinue | Unblock-File"" >> ""%LOGFILE%"" 2>&1

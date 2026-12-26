@@ -28,9 +28,12 @@ if errorlevel 1 goto copy_error
 if not exist "%TARGET_DIR%\databases" mkdir "%TARGET_DIR%\databases"
 if errorlevel 1 goto copy_error
 
-rem Удаление возможных конфликтующих системных библиотек .NET
+rem Удаление возможных конфликтующих системных библиотек .NET и устаревших PIA (NoPIA встроен в SpecHelper.dll)
 if exist "%TARGET_DIR%\mscorlib.dll" del /f /q "%TARGET_DIR%\mscorlib.dll" >nul 2>&1
 if exist "%TARGET_DIR%\System.*.dll" del /f /q "%TARGET_DIR%\System.*.dll" >nul 2>&1
+if exist "%TARGET_DIR%\OFFICE.DLL" del /f /q "%TARGET_DIR%\OFFICE.DLL" >nul 2>&1
+if exist "%TARGET_DIR%\Microsoft.Office.Interop.Excel.dll" del /f /q "%TARGET_DIR%\Microsoft.Office.Interop.Excel.dll" >nul 2>&1
+if exist "%TARGET_DIR%\extensibility.dll" del /f /q "%TARGET_DIR%\extensibility.dll" >nul 2>&1
 
 rem Копирование обязательных библиотек надстройки
 copy /y "%BIN_DIR%\SpecHelper.dll" "%TARGET_DIR%\" >nul
@@ -42,31 +45,10 @@ if errorlevel 1 goto copy_error
 copy /y "%BIN_DIR%\Newtonsoft.Json.dll" "%TARGET_DIR%\" >nul
 if errorlevel 1 goto copy_error
 
-rem Копирование дополнительных Office interop библиотек, если они входят в пакет
-if exist "%BIN_DIR%\OFFICE.DLL" (
-    copy /y "%BIN_DIR%\OFFICE.DLL" "%TARGET_DIR%\" >nul
-    if errorlevel 1 goto copy_error
-)
-if exist "%BIN_DIR%\Microsoft.Office.Interop.Excel.dll" (
-    copy /y "%BIN_DIR%\Microsoft.Office.Interop.Excel.dll" "%TARGET_DIR%\" >nul
-    if errorlevel 1 goto copy_error
-)
-if exist "%BIN_DIR%\extensibility.dll" (
-    copy /y "%BIN_DIR%\extensibility.dll" "%TARGET_DIR%\" >nul
-    if errorlevel 1 goto copy_error
-)
-
-rem Защита пользовательских баз данных: копируем только отсутствующие файлы
+rem Защита пользовательских баз данных: копируем только отсутствующие .xlsx/.xls (без дублей маски *.xls в cmd.exe)
 if exist "%DB_DIR%" (
-    for %%F in ("%DB_DIR%\*.xlsx" "%DB_DIR%\*.xls") do (
-        if not exist "%TARGET_DIR%\databases\%%~nxF" (
-            copy /y "%%~fF" "%TARGET_DIR%\databases\%%~nxF" >nul
-            if errorlevel 1 goto copy_error
-            echo   + Скопирована база: %%~nxF
-        ) else (
-            echo   = Сохранена существующая база пользователя: %%~nxF
-        )
-    )
+    for %%F in ("%DB_DIR%\*.xls*") do call :copy_db "%%~fF"
+    if errorlevel 1 goto copy_error
 )
 
 echo [2/4] Снятие блокировки Windows (Mark-of-the-Web)...
@@ -176,6 +158,17 @@ echo.
 echo Откройте Excel — надстройка готова к работе.
 echo.
 pause
+exit /b 0
+
+:copy_db
+if /i not "%~x1"==".xlsx" if /i not "%~x1"==".xls" exit /b 0
+if not exist "%TARGET_DIR%\databases\%~nx1" (
+    copy /y "%~f1" "%TARGET_DIR%\databases\%~nx1" >nul
+    if errorlevel 1 exit /b 1
+    echo   + Скопирована база: %~nx1
+) else (
+    echo   = Сохранена существующая база пользователя: %~nx1
+)
 exit /b 0
 
 :excel_running

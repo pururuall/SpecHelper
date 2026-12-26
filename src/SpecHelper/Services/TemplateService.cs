@@ -72,13 +72,7 @@ namespace SpecHelper.Services
                 return config.TemplatesPath;
             }
 
-            string[] searchFolders = new string[]
-            {
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SpecHelper", "databases"),
-                Path.Combine(Path.GetDirectoryName(typeof(TemplateService).Assembly.Location) ?? "", "databases"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SpecHelper", "databases"),
-                @"D:\EXCEL mibil\databases"
-            };
+            string[] searchFolders = ConfigManager.GetDefaultDatabaseSearchFolders();
 
             foreach (var folder in searchFolders)
             {

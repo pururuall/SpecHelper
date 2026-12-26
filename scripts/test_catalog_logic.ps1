@@ -1,11 +1,12 @@
 ﻿# Тестирование бизнес-логики SpecHelper
 $ErrorActionPreference = "Stop"
 
-$dllPath = "D:\EXCEL mibil\src\SpecHelper\bin\Release\SpecHelper.dll"
+$rootDir = (Resolve-Path "$PSScriptRoot\..").Path
+$dllPath = Join-Path $rootDir "src\SpecHelper\bin\Release\SpecHelper.dll"
 Add-Type -Path $dllPath
 
 Write-Host "=== ТЕСТ 1: Чтение базы Материалов ===" -ForegroundColor Cyan
-$matPath = "D:\EXCEL mibil\databases\Материалы.xlsx"
+$matPath = Join-Path $rootDir "databases\Материалы.xlsx"
 $matResult = [SpecHelper.Services.ExcelCatalogReader]::LoadCatalog($matPath, [SpecHelper.Models.CatalogType]::Materials)
 $matRoot = $matResult.Item1
 $matItems = $matResult.Item2
@@ -20,7 +21,7 @@ foreach ($child in $matRoot.Children) {
 }
 
 Write-Host "`n=== ТЕСТ 2: Чтение базы Метизов ===" -ForegroundColor Cyan
-$hwPath = "D:\EXCEL mibil\databases\Метизы.xlsx"
+$hwPath = Join-Path $rootDir "databases\Метизы.xlsx"
 $hwResult = [SpecHelper.Services.ExcelCatalogReader]::LoadCatalog($hwPath, [SpecHelper.Models.CatalogType]::Hardware)
 $hwRoot = $hwResult.Item1
 $hwItems = $hwResult.Item2

@@ -1,6 +1,6 @@
 {
-  "version": "1.2.1.0",
-  "url": "https://github.com/pururuall/SpecHelper/releases/download/v1.2.1/SpecHelper_Update.zip",
-  "sha256": "107531de7af75413896ef7d67ce1f381aba4889d63e8af0cf312d41e264e689f",
-  "notes": "Устранено всплывающее диалоговое окно с вопросом о сохранении файла шаблонов при закрытии Excel."
+  "version": "1.3.0.0",
+  "url": "https://github.com/pururuall/SpecHelper/releases/download/v1.3.0/SpecHelper_Update.zip",
+  "sha256": "e9901cadbd5bd871b2ba90ab6dc5b3c82ab43e93bd35ca7860f1279cef9d4b9f",
+  "notes": "Крупное обновление стабильности и UX (v1.3.0): безопасное автообновление (SHA-256, без taskkill, кириллица), честный Ctrl+Z и защита вставки шаблонов, асинхронная загрузка без зависаний, сортировка и инженерный поиск, улучшенная вкладка ТП, сохранение разметки, High-DPI и горячие клавиши (Ctrl+Shift+B), облегчённый пакет NoPIA (4 DLL)."
 }

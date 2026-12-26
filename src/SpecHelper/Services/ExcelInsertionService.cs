@@ -263,24 +263,46 @@ namespace SpecHelper.Services
 
                 try
                 {
-                    if (useTypedXml)
+                    commandBars = excelApp.CommandBars;
+                    bool pasteVerified = false;
+
+                    for (int attempt = 0; attempt < 2; attempt++)
                     {
-                        string xml = BuildXmlSpreadsheetPayload(values);
-                        byte[] xmlBytes = Encoding.UTF8.GetBytes(xml);
-                        xmlStream = new MemoryStream(xmlBytes, writable: false);
-                        var xmlData = new DataObject();
-                        xmlData.SetData("XML Spreadsheet", xmlStream);
-                        Clipboard.SetDataObject(xmlData, false, 5, 50);
-                    }
-                    else
-                    {
-                        string pasteText = string.Join("\t", values.Select(EscapeTsvField));
-                        Clipboard.SetDataObject(pasteText, false, 5, 50);
+                        if (useTypedXml)
+                        {
+                            if (xmlStream != null)
+                            {
+                                try { xmlStream.Dispose(); } catch { }
+                                xmlStream = null;
+                            }
+
+                            string xml = BuildXmlSpreadsheetPayload(values);
+                            byte[] xmlBytes = Encoding.UTF8.GetBytes(xml);
+                            xmlStream = new MemoryStream(xmlBytes, writable: false);
+                            var xmlData = new DataObject();
+                            xmlData.SetData("XML Spreadsheet", xmlStream);
+                            Clipboard.SetDataObject(xmlData, true, 5, 50);
+                        }
+                        else
+                        {
+                            string pasteText = string.Join("\t", values.Select(EscapeTsvField));
+                            Clipboard.SetDataObject(pasteText, true, 5, 50);
+                        }
+
+                        activeCell.Select();
+                        ((dynamic)commandBars).ExecuteMso("Paste");
+
+                        if (VerifyPastedCells(activeCell, targetCells, values))
+                        {
+                            pasteVerified = true;
+                            break;
+                        }
                     }
 
-                    activeCell.Select();
-                    commandBars = excelApp.CommandBars;
-                    ((dynamic)commandBars).ExecuteMso("Paste");
+                    if (!pasteVerified)
+                    {
+                        throw new InvalidOperationException("ExecuteMso('Paste') не записал данные в целевую ячейку.");
+                    }
                 }
                 catch (Exception pasteEx)
                 {
@@ -360,6 +382,33 @@ namespace SpecHelper.Services
                 ReleaseComObjectSafe(worksheet);
                 ReleaseComObjectSafe(activeCell);
             }
+        }
+
+        private static bool VerifyPastedCells(Excel.Range activeCell, List<Excel.Range> targetCells, string[] values)
+        {
+            for (int i = 0; i < values.Length; i++)
+            {
+                string expected = values[i] ?? string.Empty;
+                if (expected.Length == 0)
+                {
+                    continue;
+                }
+
+                Excel.Range cell = (i == 0) ? activeCell : targetCells[i - 1];
+                object actualObj = cell.Value2;
+                if (actualObj == null)
+                {
+                    return false;
+                }
+
+                string actual = Convert.ToString(actualObj, CultureInfo.CurrentCulture) ?? string.Empty;
+                if (!string.Equals(actual, expected, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private static bool IsMergedCell(Excel.Range cell)

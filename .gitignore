@@ -1,6 +1,7 @@
 # Build outputs
 bin/
 obj/
+dist/
 **/bin/
 **/obj/
 *.zip
@@ -18,7 +19,6 @@ packages/
 # User-specific / Local Data
 *.xlsx
 !databases/*.xlsx
-!SpecHelper_РабочийПК/databases/*.xlsx
 Пример спецификации.xlsx
 *.tmp
 *.temp

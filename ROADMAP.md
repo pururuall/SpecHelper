@@ -2,12 +2,12 @@
 
 Актуальный список выполненных исправлений, оставшихся задач по стабилизации и идей по развитию надстройки **SpecHelper** (Excel COM Add-in).
 
-> **Текущий статус:** закрыты все **6 критических** пунктов (`C1`–`C6`) и **6 из 7** пунктов высокой критичности (`H1`–`H6`). Остались `H7`, `M1`–`M7`, `L1`–`L3` и идеи новых функций.  
-> **Версия в `version.json`:** `1.2.1.0` (указывает на опубликованный релиз `v1.2.1`; новый релиз с текущими правками ещё не публиковался).
+> **Текущий статус:** закрыты все **23 из 23** пунктов стабилизации: **6 критических** (`C1`–`C6`), **7 высокой критичности** (`H1`–`H7`), **7 средней критичности** (`M1`–`M7`) и **3 низкой критичности** (`L1`–`L3`). Остались только идеи новых функций (раздел 3).  
+> **Версия в `version.json`:** `1.3.0.0` (релиз `v1.3.0`).
 
 ---
 
-## 1. Выполненные исправления (`C1`–`C6`, `H1`–`H6`)
+## 1. Выполненные исправления (`C1`–`C6`, `H1`–`H7`, `M1`–`M7`, `L1`–`L3`)
 
 ### 🔴 Критическая (Critical)
 - [x] **C1. Безопасное закрытие Excel при автообновлении** (`src/SpecHelper/Services/UpdateService.cs`) — удалён `taskkill /F /IM EXCEL.EXE`, добавлена проверка несохранённых книг (`GetUnsavedWorkbookNames`), ожидание закрытия с таймаутом и безопасной отменой (`[ABORTED]`), проверка `errorlevel` после `xcopy`.
@@ -24,81 +24,27 @@
 - [x] **H4. Исправления `DatabaseWatcher` и смены путей** (`src/SpecHelper/Services/DatabaseWatcher.cs`, `src/SpecHelper/Services/TemplateService.cs`, `src/SpecHelper/Services/CatalogStore.cs`, `src/SpecHelper/UI/SpecPaneControl.cs`) — устранение устаревшего `filePath` в debounce-таймере, отслеживание всех 5 баз (`Materials`, `Hardware`, `Components`, `Templates`, `TechProcesses`), перехват atomic-save Excel (`*.tmp` → rename), автопереподключение при `Error`, polling для SMB (`30 с`), сверка канонического пути в `GetOrOpenTemplateWorkbook`, изоляция обновления по активной вкладке (`IsCatalogTabActive`).
 - [x] **H5. Парсер шаблонов и честная индикация ошибок загрузки** (`src/SpecHelper/Services/TemplateService.cs`, `src/SpecHelper/Services/CatalogStore.cs`, `src/SpecHelper/UI/SpecPaneControl.cs`) — добавлены `TemplateLoadResult`, `ParseTemplatesFromTable`, `LoadTemplatesWithStatus`; пустые шаблоны не теряют следующие; `IsRowEmpty` проверяет только столбцы `A..S`; ошибки чтения/блокировки/отсутствия файла отображаются красным в UI вместо ложного «Базы обновлены».
 - [x] **H6. Асинхронная загрузка без `Application.DoEvents()`** (`src/SpecHelper/Services/ExcelCatalogReader.cs`, `src/SpecHelper/Services/TemplateService.cs`, `src/SpecHelper/Services/CatalogStore.cs`, `src/SpecHelper/AddIn.cs`, `src/SpecHelper/UI/SpecPaneControl.cs`) — удалены все 3 вызова `Application.DoEvents()`, добавлены `CancellationToken` (мгновенная отмена ожидания при блокировке файла), `SemaphoreSlim`, счётчики поколений, отложенное обновление `OnHandleCreated` (`_pendingCatalogViewRefresh`). Также исправлены 2 скрытых бага: `tabCatalogs.SelectedTab == null` до создания handle и вызов `ApplyFilter()` при `_isUpdatingUi == true` внутри `RefreshCurrentView()`.
+- [x] **H7. Сборка, автотесты и чистота `Установить.cmd`** (`scripts/build.ps1`, `scripts/full_verification.ps1`, `src/SpecHelper.Tests/`, `src/SpecHelper.sln`, `Установить.cmd`, `.gitignore`) — `scripts/build.ps1` собирает оба релизных архива (`SpecHelper_Setup.zip` с `*.xlsx` и `*.xls`, `SpecHelper_Update.zip`) и `checksums.sha256.txt` в `dist/` с самопроверкой через `UpdateService`; добавлен автономный проект юнит-тестов `SpecHelper.Tests` на синтетических фикстурах и реальных базах (включая `Техпроцессы.xls` и 8 шаблонов); `full_verification.ps1` обновлён под актуальную версию, изолированную проверку установщика в кириллическом пути и реальные интеграционные проверки Excel COM; в `Установить.cmd` устранён двойной вывод `.xlsx` баз (замена маски на `*.xls*` + фильтр в `:copy_db`); в `.gitignore` добавлен `dist/` и удалена устаревшая строка `!SpecHelper_РабочийПК/databases/*.xlsx`.
+
+### 🟡 Средняя (Medium)
+- [x] **M1. Защита двойного клика по заголовкам и сортировка таблиц** (`src/SpecHelper/Models/SortableBindingList.cs`, `src/SpecHelper/UI/SpecPaneControl.cs`, `src/SpecHelper/SpecHelper.csproj`, `src/SpecHelper.Tests/Program.cs`) — добавлен `SortableBindingList<T>` с натуральным сравнением строк (произвольная длина чисел без переполнения, `IgnoreCase` для текста, стабильная сортировка), переведены все привязки `gridItems`, `gridOperations`, `gridTechProcesses` на `BindSortableData(...)` с сохранением `SortedColumn`/`SortOrder`, всем колонкам задан `SortMode = Automatic`, в `GridItems_CellDoubleClick` и `GridTechProcesses_CellDoubleClick` добавлена проверка `e.RowIndex < 0 || e.ColumnIndex < 0`, а в `lstTemplates` — `MouseDoubleClick` с проверкой `IndexFromPoint`.
+- [x] **M2. Инженерный поиск, нормализация символов и debounce** (`src/SpecHelper/Services/CatalogSearchEngine.cs`, `src/SpecHelper/UI/SpecPaneControl.cs`, `src/SpecHelper/SpecHelper.csproj`, `src/SpecHelper.Tests/Program.cs`) — выделен `CatalogSearchEngine` с нормализацией `ё/е`, `x/х/×/*`, `,/.`, тире и визуальных омоглифов (`a/c/e/h/k/m/o/p/t`), многотокенным `AND`-поиском по всем полям (включая `CategoryPath`) и фильтрацией шаблонов; унифицированы `ApplyFilter` и `TreeView_AfterSelect` через `ApplyFilterCore`; добавлен debounce `140 мс` (`System.Windows.Forms.Timer`) с мгновенной очисткой.
+- [x] **M3. Логика и UX вкладки «ТП»** (`src/SpecHelper/Services/ConfigManager.cs`, `src/SpecHelper/Services/TechProcessSearchEngine.cs`, `src/SpecHelper/Models/PluginConfig.cs`, `src/SpecHelper/UI/SpecPaneControl.cs`, `src/SpecHelper/SpecHelper.csproj`, `src/SpecHelper.Tests/Program.cs`) — добавлен автопоиск `TechProcessesPath` (`.xls`/`.xlsx`) в `ConfigManager.FillMissingDefaultPaths`; выделен `TechProcessSearchEngine` (комбинированный поиск по отмеченным операциям + тексту с учётом расшифрованных имён операций и `Comment`, ранжирование по числу лишних операций — точные совпадения первыми); добавлена панель расшифровки маршрута `txtTpDetails`, подсказки ячеек (`CellToolTipTextNeeded`), пометка `(без состава операций)` для пустых ТП и переключение чекбокса кликом по строке и клавишей `Space` без двойного переключения. Попутно в `ExcelInsertionService` исправлена гонка буфера обмена (`copy: true` + `VerifyPastedCells`).
+- [x] **M4. Сохранение `SplitterDistance`, размеров панели и отложенная запись `config.json`** (`src/SpecHelper/Models/PluginConfig.cs`, `src/SpecHelper/Services/ConfigManager.cs`, `src/SpecHelper/UI/SpecPaneControl.cs`, `src/SpecHelper/AddIn.cs`, `src/SpecHelper.Tests/Program.cs`) — добавлены раздельные `SplitterDistanceHorizontal`/`Vertical`, `TpSplitterDistanceHorizontal`/`Vertical`, `WindowWidth` (единый дефолт `560`), `WindowHeight` (`360`), `DockPosition` с миграцией старого `SplitterDistance`; устранён сброс разделителя при `SizeChanged`; добавлена защита `_isApplyingLayout` (0 лишних записей при старте), debounce `500 мс` (`_configSaveTimer`) и flush в `Dispose`/`OnBeginShutdown`/перед открытием `SettingsForm`.
+- [x] **M5. High-DPI (125%–200%) и клавиатурная навигация** (`src/SpecHelper/UI/SettingsForm.cs`, `src/SpecHelper/UI/SpecPaneControl.cs`, `src/SpecHelper/AddIn.cs`, `src/SpecHelper.Tests/Program.cs`) — `SettingsForm` перевёрстан на `TableLayoutPanel` с `AutoScaleMode.Dpi` и живыми индикаторами `✓ найден` / `✕ не найден` / `не указан`; в `SpecPaneControl` включён `AutoScaleMode.Dpi`, добавлена клавиатурная навигация `↓` / `Enter` / `Esc` на всех 3 вкладках, `F5`, `Ctrl+F` и `Ctrl+Shift+B`; в `AddIn` установлен потоково-локальный `WH_KEYBOARD` хук для `Ctrl+Shift+B` (показать/фокус в поиск/скрыть).
+- [x] **M6. Гибкий парсер каталогов, `ExtraColumns` и несколько листов** (`src/SpecHelper/Services/ExcelCatalogReader.cs`, `src/SpecHelper/Services/CatalogSearchEngine.cs`, `src/SpecHelper/UI/SpecPaneControl.cs`, `src/SpecHelper.Tests/Program.cs`) — выделен `ParseCatalogFromDataSet` с автопоиском строки заголовков в первых 10 строках, поддержкой нескольких каталожных листов (с подстановкой имени листа при пустой `Папка` и пропуском служебных листов), fallback для нестандартных заголовков и заполнением `CatalogItem.ExtraColumns`; добавлены поиск по `ExtraColumns`, `FormatCatalogItemDetails`, всплывающие подсказки `CellToolTipTextNeeded` и адаптивная карточка `txtItemDetails` (скрыта, если доп. полей нет).
+- [x] **M7. Устранение утечек GDI и ротация `addin_debug.log`** (`src/SpecHelper/UI/SpecPaneControl.cs`, `src/SpecHelper/AddIn.cs`, `src/SpecHelper.Tests/Program.cs`) — в `LstTemplates_DrawItem` оба `StringFormat` обёрнуты в `using` (с безопасным fallback шрифта), `ToolTip` перенесён в поле `_toolTip` и освобождается в `Dispose()`; в `AddIn` добавлен `WriteLogLine` с `lock (_logLock)`, записью строго в UTF-8 без BOM и ротацией в `.old` при превышении `2 МБ` (с fallback-усечением).
+
+### 🟢 Низкая (Low)
+- [x] **L1. Декомпозиция `SpecPaneControl.cs`** (`src/SpecHelper/UI/UiHelpers.cs`, `src/SpecHelper/UI/CatalogTabControl.cs`, `src/SpecHelper/UI/TemplatesTabControl.cs`, `src/SpecHelper/UI/TechProcessesTabControl.cs`, `src/SpecHelper/UI/SpecPaneControl.cs`, `src/SpecHelper/SpecHelper.csproj`, `src/SpecHelper.Tests/Program.cs`) — вынесены общие UI-хелперы (`UiHelpers`) и три автономных `UserControl` (`[ComVisible(false)]`): `CatalogTabControl`, `TemplatesTabControl`, `TechProcessesTabControl`. `SpecPaneControl` сокращён с `2706` до `717` строк и стал тонким COM-координатором с сохранением GUID/ProgId и всей логики `C1`–`M7`.
+- [x] **L2. Ограничение COM-видимости и отказ от лишних PIA-библиотек** (`src/SpecHelper/Properties/AssemblyInfo.cs`, `src/SpecHelper/SpecHelper.csproj`, `src/SpecHelper/Services/UpdateService.cs`, `Установить.cmd`, `scripts/build.ps1`, `scripts/full_verification.ps1`, `src/SpecHelper.Tests/Program.cs`) — на уровне сборки выставлено `[assembly: ComVisible(false)]` (в COM экспортируются строго `SpecHelper.AddIn` и `SpecHelper.UI.SpecPaneControl`); благодаря NoPIA (`EmbedInteropTypes=True`) убрано копирование и упаковка ~2,1 МБ неиспользуемых `OFFICE.DLL`, `Microsoft.Office.Interop.Excel.dll` и `extensibility.dll` (теперь в `bin/` и `SpecHelper_Update.zip` строго 4 DLL), а в `Установить.cmd` и `apply_update.bat` добавлена очистка устаревших PIA DLL при обновлении.
+- [x] **L3. Удаление захардкоженных путей, старых `.reg` и актуализация документации** (`src/SpecHelper/Services/ConfigManager.cs`, `src/SpecHelper/Services/TemplateService.cs`, `scripts/register_addin.ps1`, `scripts/unregister_addin.ps1`, `scripts/test_catalog_logic.ps1`, `generate_test_databases.ps1`, `Удалить.cmd`, `AGENTS.md`, `Инструкция.txt`, `README.md`, `scripts/full_verification.ps1`, `src/SpecHelper.Tests/Program.cs`) — выделен `ConfigManager.GetDefaultDatabaseSearchFolders()` без `D:\EXCEL mibil\databases`, переведены скрипты на `$PSScriptRoot` (временные `.reg` создаются в `%TEMP%` и удаляются в `finally`), удалены устаревшие `scripts/hkcu_classes.reg` и `scripts/SpecHelper_classes.reg`, модернизирован `Удалить.cmd` (UTF-8 без BOM, CRLF, очистка legacy-ключей и 3 режима работы с локальными файлами: `/keep-files`, `/remove-bin`, `/purge`), актуализированы `AGENTS.md`, `Инструкция.txt` и `README.md`.
 
 ---
 
 ## 2. Оставшиеся недостатки к исправлению
 
-### 🟠 Высокая (High)
-
-- [ ] **H7. Устаревшие скрипты сборки, автотестов и мелкая косметика в `Установить.cmd`**
-  - **Где:** `scripts/build.ps1`, `scripts/full_verification.ps1`, `Установить.cmd`.
-  - **Суть проблемы:**
-    - `scripts/build.ps1` копирует только `*.xlsx` (теряет `Техпроцессы.xls`), кладёт `SpecHelper_Update.zip` в корень репозитория и не формирует `SpecHelper_Setup.zip` и `SHA-256`.
-    - `scripts/full_verification.ps1` проверяет несуществующую папку `SpecHelper_РабочийПК`, старую версию `1.1.0.0` и 3 старых мебельных демо-шаблона вместо 8 реальных фасадных шаблонов; вкладка «ТП» не покрыта тестами.
-    - В `Установить.cmd` маска `*.xls` в `cmd.exe` дополнительно совпадает с `*.xlsx`, поэтому существующие `.xlsx`-базы выводятся в лог дважды (на сохранность данных не влияет).
-  - **Исправление:**
-    - Сделать единый `scripts/build.ps1` с выводом обоих архивов (`SpecHelper_Setup.zip`, `SpecHelper_Update.zip`) и `SHA-256` в `dist/`, с копированием `*.xlsx` и `*.xls`.
-    - Вынести юнит-тесты парсеров, поиска, шаблонов и ТП в отдельный проект `SpecHelper.Tests` на синтетических фикстурах, а в `full_verification.ps1` оставить интеграционную проверку COM/Excel.
-    - В `Установить.cmd` заменить двойную маску на проверку уникальных расширений (или `*.xls*` с фильтром `.xls`/`.xlsx`).
-
-### 🟡 Средняя (Medium)
-
-- [ ] **M1. Двойной клик по заголовку таблицы и отсутствие сортировки**
-  - **Где:** `src/SpecHelper/UI/SpecPaneControl.cs` (`gridItems.CellDoubleClick`, `gridTechProcesses.CellDoubleClick`, привязка `DataSource = List<T>`).
-  - **Суть проблемы:** отсутствует проверка `if (e.RowIndex < 0) return;` — двойной клик по заголовку вставляет текущую строку в Excel; нельзя сортировать таблицу по клику на столбец.
-  - **Исправление:** добавить проверку `e.RowIndex < 0` во все `CellDoubleClick` и реализовать `SortableBindingList<T>` (или обработку `ColumnHeaderMouseClick`).
-
-- [ ] **M2. Слабый поиск по инженерной номенклатуре и рассинхрон с деревом**
-  - **Где:** `src/SpecHelper/UI/SpecPaneControl.cs` (`ApplyFilter`, `TreeView_AfterSelect`).
-  - **Суть проблемы:** поиск ищет только точную непрерывную подстроку без нормализации символов (`ё/е` — `Крепёж` ≠ `Крепеж`, `х/x/×` — `М6х20` ≠ `М6x20`, `,/.` — `3,0` ≠ `3.0`). Кроме того, `TreeView_AfterSelect` не проверяет `CategoryPath`, в отличие от `ApplyFilter`.
-  - **Исправление:** выделить сервис `CatalogSearchEngine`: разбиение запроса на токены по пробелам (`AND`), нормализация символов, единый метод фильтрации и debounce `120–150 мс` при вводе.
-
-- [ ] **M3. Логические и UX-недочёты вкладки «ТП» (Техпроцессы)**
-  - **Где:** `src/SpecHelper/Services/ConfigManager.cs` (`ValidateOrFillDefaults`), `src/SpecHelper/UI/SpecPaneControl.cs` (`ApplyTechProcessFilter`).
-  - **Суть проблемы:**
-    - `ConfigManager` не подхватывает `Техпроцессы.xls/.xlsx` автоматически при первом запуске.
-    - При хотя бы одной отмеченной операции текстовый поиск в нижней таблице ТП полностью отключается.
-    - Результаты не ранжируются (точные совпадения теряются среди ТП с множеством лишних операций).
-    - Отображаются только коды (`211+220+1080`) без расшифровки названий операций и поля `Comment`; 7 строк в реальном `Техпроцессы.xls` не имеют состава операций.
-  - **Исправление:** добавить автопоиск `TechProcessesPath`, сочетать фильтр операций с текстовым поиском, сортировать по числу лишних операций (точные совпадения первыми), добавить подсказку/панель расшифровки операций и `Comment`, разрешить переключение чекбокса кликом по строке/пробелом.
-
-- [ ] **M4. Сломанное сохранение `SplitterDistance`, неиспользуемый `WindowWidth` и частая запись `config.json`**
-  - **Где:** `src/SpecHelper/UI/SpecPaneControl.cs` (`SplitterMoved`, `SizeChanged`, `AdaptOrientation`), `src/SpecHelper/Models/PluginConfig.cs`.
-  - **Суть проблемы:** `_config.SplitterDistance` сохраняется на каждый пиксель перетаскивания, но не восстанавливается (`SizeChanged` сбрасывает на `150`/`220`). `WindowWidth` в конфиге не используется (`AddIn.cs` ставит `560`, `BtnDockToggle_Click` — `500`, `PluginConfig` — `450`).
-  - **Исправление:** хранить и восстанавливать отдельные значения `SplitterDistance` для вертикальной и горизонтальной ориентации и ширину/высоту панели; сохранять `config.json` с debounce или при закрытии/изменении настройки.
-
-- [ ] **M5. High-DPI (125%–200%) и клавиатурная навигация**
-  - **Где:** `src/SpecHelper/UI/SettingsForm.cs`, `src/SpecHelper/UI/SpecPaneControl.cs`.
-  - **Суть проблемы:** `SettingsForm` сверстан на жёстких координатах `Point(...)` без `TableLayoutPanel` и `AutoScaleMode.Dpi`, нет индикации наличия выбранных файлов. Из строки поиска нельзя перейти в таблицу стрелкой `↓`, нажать `Enter` для вставки или `Esc` для очистки; не работают `F5` и `Ctrl+Shift+B`.
-  - **Исправление:** переверстать `SettingsForm` на `TableLayoutPanel` с `AutoScaleMode.Dpi` и статусом `✓ найден` / `✕ не найден`; добавить полноценные горячие клавиши (`↓`, `Enter`, `Esc`, `F5`, `Ctrl+Shift+B`).
-
-- [ ] **M6. Жёсткий парсер каталогов и неиспользуемое `ExtraColumns`**
-  - **Где:** `src/SpecHelper/Services/ExcelCatalogReader.cs`, `src/SpecHelper/Models/CatalogItem.cs`.
-  - **Суть проблемы:** читается только первый лист и строго первая строка как заголовок; `CatalogItem.ExtraColumns` объявлено, но не заполняется.
-  - **Исправление:** искать строку заголовков в первых 10 строках, заполнять `ExtraColumns` для доп. столбцов (`Ед. изм.`, `Масса`, `Поставщик`, `Примечание`) и показывать их в карточке/подсказке; поддержать несколько листов.
-
-- [ ] **M7. Утечки GDI и бесконечный рост `addin_debug.log`**
-  - **Где:** `src/SpecHelper/UI/SpecPaneControl.cs` (`LstTemplates_DrawItem`, `ToolTip`), `src/SpecHelper/AddIn.cs` (`Log`).
-  - **Суть проблемы:** в `LstTemplates_DrawItem` создаются `StringFormat` без `using`/`Dispose()`, локальный `ToolTip` не освобождается; `addin_debug.log` пишется без `lock` и без лимита размера.
-  - **Исправление:** обернуть `StringFormat` в `using` (или вынести в `static readonly`), хранить `ToolTip` в поле и освобождать в `Dispose()`; добавить в `AddIn.Log` блокировку и ротацию файла при превышении ~2 МБ.
-
-### 🟢 Низкая (Low)
-
-- [ ] **L1. Декомпозиция `SpecPaneControl.cs` (God Object)**
-  - **Где:** `src/SpecHelper/UI/SpecPaneControl.cs`.
-  - **Суть проблемы:** в одном классе смешаны 3 экрана, ручная вёрстка WinForms, поиск, работа с конфигом и Excel.
-  - **Исправление:** выделить отдельные `UserControl`: `CatalogTabControl`, `TemplatesTabControl`, `TechProcessesTabControl`.
-
-- [ ] **L2. Избыточная COM-видимость и лишние PIA-библиотеки**
-  - **Где:** `src/SpecHelper/Properties/AssemblyInfo.cs`, `src/SpecHelper/SpecHelper.csproj`, `scripts/SpecHelper_classes.reg`.
-  - **Суть проблемы:** `[assembly: ComVisible(true)]` экспортирует в COM внутренние модели; при `<EmbedInteropTypes>True</EmbedInteropTypes>` (NoPIA) всё равно копируются `OFFICE.DLL`, `Microsoft.Office.Interop.Excel.dll` и `extensibility.dll`.
-  - **Исправление:** поставить `[assembly: ComVisible(false)]` на уровне сборки (оставив `[ComVisible(true)]` только на `AddIn` и `SpecPaneControl`), убрать копирование лишних PIA DLL после проверки на целевых версиях Office.
-
-- [ ] **L3. Захардкоженные пути разработчика, старые `.reg` и актуализация документации**
-  - **Где:** `src/SpecHelper/Services/ConfigManager.cs`, `src/SpecHelper/Services/TemplateService.cs`, `scripts/register_addin.ps1`, `scripts/hkcu_classes.reg`, `scripts/SpecHelper_classes.reg`, `AGENTS.md`, `Инструкция.txt`, `Удалить.cmd`.
-  - **Суть проблемы:** путь `D:\EXCEL mibil\databases` зашит в production-коде; в `AGENTS.md` указаны `.NET Framework 4.8` и `src/Updater/` вместо `4.7.2` и `Services/UpdateService.cs`; `Удалить.cmd` не предлагает удалять файлы/кэш в `%LOCALAPPDATA%\SpecHelper`.
-  - **Исправление:** убрать абсолютные пути (использовать `$PSScriptRoot`), удалить устаревшие `.reg` дампы, обновить `AGENTS.md` и `Инструкция.txt`, добавить опциональную очистку файлов в `Удалить.cmd`.
+Все запланированные недостатки (`C1`–`L3`) устранены. Дальнейшее развитие описано ниже в разделе **«Идеи новых функций»**.
 
 ---
 

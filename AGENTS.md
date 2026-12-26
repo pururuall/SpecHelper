@@ -1,4 +1,4 @@
-# AGENTS.md — SpecHelper (Excel VSTO Add-in)
+# AGENTS.md — SpecHelper (Excel COM Add-in)
 
 Инструкции и антигаллюцинационный кодекс для ИИ-агентов, работающих с проектом `SpecHelper`.
 Основаны на **Andrej Karpathy Guidelines** (Think Before Coding, Simplicity First, Surgical Changes, Goal-Driven Execution).
@@ -22,14 +22,15 @@
 - Пользователи НЕ должны скачивать `Source code (zip)` для установки (так как `bin/` исключен в `.gitignore`).
 
 ### 3. Строгий стандарт кодировки: UTF-8 без BOM
-- Все файлы конфигурации (`version.json`), манифесты, скрипты (`.ps1`, `.cmd`) и документация сохраняются **СТРОГО в UTF-8**.
+- Все файлы конфигурации (`version.json`), манифесты, `.cmd`, `.cs` и документация сохраняются **СТРОГО в UTF-8 без BOM** (для `.cmd` — переводы строк `CRLF`).
+- Исключение для совместимости с **Windows PowerShell 5.1**: файлы `.ps1`, содержащие кириллицу, сохраняются в **UTF-8 с BOM** (иначе PowerShell 5.1 падает с ошибками парсинга).
 - Категорически запрещено допускать появление поврежденного текста («кракозябр» вроде `Р Р°Р±РѕС‡РёР№`) в файлах `.gitignore` и `version.json`.
 
 ### 4. Хирургическая чистота репозитория (Surgical Changes)
 - Корневая директория должна оставаться чистой:
-  - Промежуточные сборки, бинарники и кэши (`bin/`, `obj/`, `packages/`, `.tools/`) исключены в `.gitignore`.
+  - Промежуточные сборки, бинарники и кэши (`bin/`, `dist/`, `obj/`, `packages/`, `.tools/`) исключены в `.gitignore`.
   - Все временные тестовые скрипты и дампы помещаются строго в `.scratch/`.
-  - Пакеты обновлений (`SpecHelper_Update.zip`) формируются во временной папке или каталоге сборщика и прикрепляются к GitHub Releases, а не висят неотслеживаемым мусором в корне.
+  - Пакеты обновлений (`SpecHelper_Update.zip`) формируются во временной папке или каталоге сборщика (`dist/`) и прикрепляются к GitHub Releases, а не висят неотслеживаемым мусором в корне.
 
 ### 5. Безопасность баз данных спецификаций
 - Файлы каталогов в `databases/` являются пользовательскими справочниками. Никогда не перезаписывать и не удалять рабочие базы данных без явного подтверждения пользователя.
@@ -38,7 +39,8 @@
 
 ## 🛠️ ТЕХНИЧЕСКИЙ СТЕК И СТРУКТУРА
 
-* **Язык / Платформа:** C# (.NET Framework 4.8), VSTO (Visual Studio Tools for Office), Microsoft Excel Interop.
-* **Каталоги данных:** `databases/` (файлы `.xlsx` со справочниками фурнитуры и материалов).
-* **Скрипты установки:** `scripts/` (регистрация надстройки, ключи реестра `HKCU\Software\Microsoft\Office\Excel\Addins\SpecHelper`).
-* **Модуль автообновления:** `src/Updater/` (сверка версии через `version.json` на GitHub Releases).
+* **Язык / Платформа:** C# (.NET Framework 4.7.2), COM Add-in (`IDTExtensibility2` / `IRibbonExtensibility` / `ICustomTaskPaneConsumer`), Microsoft Excel Interop (NoPIA / `EmbedInteropTypes=True`), WinForms.
+* **Каталоги данных:** `databases/` (`.xlsx` и `.xls`: `Материалы.xlsx`, `Метизы.xlsx`, `Комплектующие.xlsx`, `Шаблоны.xlsx`, `Техпроцессы.xls`).
+* **Установка и скрипты:** `Установить.cmd`, `Удалить.cmd` и `scripts/` (`build.ps1`, `full_verification.ps1`, `register_addin.ps1`, `unregister_addin.ps1`; ключи реестра `HKCU\Software\Microsoft\Office\Excel\Addins\SpecHelper.AddIn` и `Wow6432Node`).
+* **Модуль автообновления:** `src/SpecHelper/Services/UpdateService.cs` (сверка `AssemblyFileVersion` через `version.json`, whitelist URL, SHA-256, защита от Zip Slip).
+* **Интерфейс и тесты:** `src/SpecHelper/UI/` (`SpecPaneControl` и контролы вкладок `CatalogTabControl`, `TemplatesTabControl`, `TechProcessesTabControl`), `src/SpecHelper.Tests/` (автономные юнит-тесты).
